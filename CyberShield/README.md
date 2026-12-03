@@ -14,8 +14,18 @@ HashMap + Queue + Sliding Window.
 
 **Terminal** (JDK 17+ installed)
 ```
-./run.sh          # Linux / macOS      (./run.sh test  = run the tests)
-run.bat           # Windows            (run.bat test)
+./run.sh web      # Linux / macOS localhost dashboard (http://localhost:8080)
+run.bat web       # Windows localhost dashboard (http://localhost:8080)
+
+./run.sh          # Linux / macOS Swing GUI  (./run.sh test = run the tests)
+run.bat           # Windows Swing GUI        (run.bat test)
+```
+
+Or from the repository root with npm:
+```
+npm start         # Localhost dashboard (http://localhost:8080)
+npm run gui       # Swing desktop GUI
+npm test          # Run SelfTest (24 tests)
 ```
 
 ## Demo accounts
