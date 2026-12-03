@@ -1,0 +1,11 @@
+{
+  "name": "cybershield",
+  "version": "1.0.0",
+  "description": "CyberShield - Suspicious Login Detection System (Java 21 + Localhost Dashboard)",
+  "private": true,
+  "scripts": {
+    "start": "CyberShield\\run.bat web",
+    "gui": "CyberShield\\run.bat",
+    "test": "CyberShield\\run.bat test"
+  }
+}

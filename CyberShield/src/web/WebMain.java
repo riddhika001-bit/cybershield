@@ -1,0 +1,555 @@
+package web;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import model.LoginEvent;
+import model.LoginResult;
+import model.ThreatAlert;
+import model.TimelineEntry;
+import service.AuthService;
+import service.BlocklistService;
+import service.SecurityConfig;
+import simulation.AttackSimulator;
+import simulation.AttackSimulator.Attempt;
+import simulation.AttackSimulator.Scenario;
+
+import java.awt.Desktop;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.BindException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+
+/**
+ * Localhost HTTP server exposing CyberShield's AuthService and AttackSimulator
+ * alongside a live web SOC dashboard.
+ */
+public class WebMain {
+
+    private static final int DEFAULT_PORT = 8080;
+    private static final int MAX_EVENTS_RETURNED = 100;
+    private static final DateTimeFormatter TIME_FMT =
+            DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault());
+
+    private final AuthService auth = new AuthService();
+    private final AttackSimulator simulator = new AttackSimulator();
+    private final Path webRoot;
+
+    public WebMain(Path webRoot) {
+        this.webRoot = webRoot;
+    }
+
+    public static void main(String[] args) throws IOException {
+        int port = resolvePort(args);
+        boolean openBrowser = hasFlag(args, "--open");
+        Path webRoot = resolveWebRoot();
+        WebMain app = new WebMain(webRoot);
+        app.start(port, openBrowser);
+    }
+
+    public void start(int port, boolean openBrowser) throws IOException {
+        HttpServer server;
+        try {
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+        } catch (BindException e) {
+            System.err.println("Port " + port + " is already in use. Set PORT=<number> or pass a free port.");
+            throw e;
+        }
+
+        server.createContext("/api/state", this::handleState);
+        server.createContext("/api/scenarios", this::handleScenarios);
+        server.createContext("/api/login", this::handleLogin);
+        server.createContext("/api/simulate/instant", this::handleSimulateInstant);
+        server.createContext("/api/admin/unlock", this::handleUnlock);
+        server.createContext("/api/admin/block", this::handleBlockIp);
+        server.createContext("/api/admin/unblock", this::handleUnblockIp);
+        server.createContext("/api/admin/config", this::handleConfig);
+        server.createContext("/api/admin/reset", this::handleReset);
+        server.createContext("/", this::handleStatic);
+
+        server.setExecutor(Executors.newFixedThreadPool(4));
+        server.start();
+
+        String url = "http://localhost:" + port;
+        System.out.println("====================================================");
+        System.out.println("  CyberShield Localhost Dashboard is running!");
+        System.out.println("  URL: " + url);
+        System.out.println("  Web root: " + webRoot.toAbsolutePath());
+        System.out.println("  Press Ctrl+C to stop.");
+        System.out.println("====================================================");
+
+        if (openBrowser && Desktop.isDesktopSupported()) {
+            try {
+                Desktop.getDesktop().browse(URI.create(url));
+            } catch (Exception ignored) {
+                // Ignore if headless or no browser available
+            }
+        }
+    }
+
+    // =====================================================================
+    //  API Handlers
+    // =====================================================================
+
+    private void handleState(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "GET")) return;
+        sendJson(ex, 200, buildStateJson());
+    }
+
+    private void handleScenarios(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "GET")) return;
+        StringBuilder sb = new StringBuilder("[");
+        Scenario[] values = Scenario.values();
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) sb.append(',');
+            Scenario s = values[i];
+            List<Attempt> attempts = simulator.buildScenario(s);
+            sb.append('{')
+              .append("\"id\":").append(JsonUtil.escape(s.name())).append(',')
+              .append("\"label\":").append(JsonUtil.escape(s.toString())).append(',')
+              .append("\"attempts\":[");
+            for (int j = 0; j < attempts.size(); j++) {
+                if (j > 0) sb.append(',');
+                Attempt a = attempts.get(j);
+                sb.append('{')
+                  .append("\"username\":").append(JsonUtil.escape(a.username())).append(',')
+                  .append("\"password\":").append(JsonUtil.escape(a.password())).append(',')
+                  .append("\"ip\":").append(JsonUtil.escape(a.ip()))
+                  .append('}');
+            }
+            sb.append("]}");
+        }
+        sb.append(']');
+        sendJson(ex, 200, sb.toString());
+    }
+
+    private void handleLogin(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String username = JsonUtil.str(body, "username").trim();
+        String password = JsonUtil.str(body, "password");
+        String ip = JsonUtil.str(body, "ip").trim();
+
+        if (username.isEmpty() || password.isEmpty()) {
+            sendJson(ex, 400, errorJson("Please enter both username and password."));
+            return;
+        }
+        if (!BlocklistService.isValidIpv4(ip)) {
+            sendJson(ex, 400, errorJson("'" + ip + "' is not a valid IPv4 address (e.g. 192.168.1.10)."));
+            return;
+        }
+
+        LoginResult result = auth.attemptLogin(username, password, ip, System.currentTimeMillis());
+        sendJson(ex, 200, loginResultJson(result));
+    }
+
+    private void handleSimulateInstant(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String name = JsonUtil.str(body, "scenario").trim();
+        Scenario scenario;
+        try {
+            scenario = Scenario.valueOf(name);
+        } catch (IllegalArgumentException e) {
+            sendJson(ex, 400, errorJson("Unknown scenario: " + name));
+            return;
+        }
+
+        List<Attempt> attempts = simulator.buildScenario(scenario);
+        long now = System.currentTimeMillis();
+        long stepMs = 500L;
+        long start = now - (attempts.size() * stepMs);
+        List<LoginResult> results = simulator.runInstant(scenario, auth, start, stepMs);
+
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"ok\":true,")
+          .append("\"scenario\":").append(JsonUtil.escape(scenario.name())).append(',')
+          .append("\"count\":").append(results.size()).append(',')
+          .append("\"results\":[");
+        for (int i = 0; i < results.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(loginResultJson(results.get(i)));
+        }
+        sb.append("]}");
+        sendJson(ex, 200, sb.toString());
+    }
+
+    private void handleUnlock(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String username = JsonUtil.str(body, "username").trim().toLowerCase();
+        boolean unlocked = auth.unlockAccount(username);
+        String msg = unlocked ? "Unlocked '" + username + "'." : "'" + username + "' is not currently locked.";
+        sendJson(ex, 200, "{\"ok\":" + unlocked + ",\"message\":" + JsonUtil.escape(msg) + "}");
+    }
+
+    private void handleBlockIp(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String ip = JsonUtil.str(body, "ip").trim();
+        String reason = JsonUtil.str(body, "reason").trim();
+        if (!BlocklistService.isValidIpv4(ip)) {
+            sendJson(ex, 400, errorJson("'" + ip + "' is not a valid IPv4 address."));
+            return;
+        }
+        if (reason.isEmpty()) reason = "Blocked by admin";
+        boolean added = auth.blockIp(ip, reason);
+        String msg = added ? "Blocked IP " + ip + "." : ip + " was already blocked.";
+        sendJson(ex, 200, "{\"ok\":" + added + ",\"message\":" + JsonUtil.escape(msg) + "}");
+    }
+
+    private void handleUnblockIp(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String ip = JsonUtil.str(body, "ip").trim();
+        boolean removed = auth.unblockIp(ip);
+        String msg = removed ? "Unblocked IP " + ip + "." : "IP " + ip + " was not on the blocklist.";
+        sendJson(ex, 200, "{\"ok\":" + removed + ",\"message\":" + JsonUtil.escape(msg) + "}");
+    }
+
+    private void handleConfig(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        synchronized (auth) {
+            SecurityConfig cfg = auth.getConfig();
+            Boolean autoLock = JsonUtil.bool(body, "autoLock");
+            Boolean autoBlock = JsonUtil.bool(body, "autoBlock");
+            if (autoLock != null) cfg.autoLock = autoLock;
+            if (autoBlock != null) cfg.autoBlock = autoBlock;
+        }
+        sendJson(ex, 200, "{\"ok\":true,\"message\":\"Configuration updated.\"}");
+    }
+
+    private void handleReset(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        auth.reset();
+        sendJson(ex, 200, "{\"ok\":true,\"message\":\"System reset complete.\"}");
+    }
+
+    // =====================================================================
+    //  Static File Handler
+    // =====================================================================
+
+    private void handleStatic(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "GET")) return;
+        String rawPath = ex.getRequestURI().getPath();
+        String rel = "/".equals(rawPath) ? "index.html" : rawPath.substring(1);
+        if (rel.contains("..")) {
+            sendText(ex, 403, "text/plain; charset=utf-8", "Forbidden");
+            return;
+        }
+
+        Path target = webRoot.resolve(rel).normalize();
+        if (!target.startsWith(webRoot) || !Files.isRegularFile(target)) {
+            sendText(ex, 404, "text/plain; charset=utf-8", "Not found");
+            return;
+        }
+
+        byte[] data = Files.readAllBytes(target);
+        ex.getResponseHeaders().set("Content-Type", contentType(rel));
+        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        ex.sendResponseHeaders(200, data.length);
+        try (OutputStream os = ex.getResponseBody()) {
+            os.write(data);
+        }
+    }
+
+    // =====================================================================
+    //  JSON Serialization
+    // =====================================================================
+
+    private String buildStateJson() {
+        synchronized (auth) {
+            long now = System.currentTimeMillis();
+            AuthService.HealthReport health = auth.health(now);
+            AuthService.Stats stats = auth.stats(now);
+            List<AuthService.AccountStatus> accounts = auth.accountStatuses(now);
+            List<AuthService.IpStatus> ips = auth.ipStatuses(now);
+            List<LoginEvent> events = auth.getEventLog();
+            List<ThreatAlert> alerts = auth.getAlerts();
+            List<TimelineEntry> timeline = auth.getTimeline();
+            Map<String, String> blocklist = auth.getBlocklist();
+            SecurityConfig cfg = auth.getConfig();
+
+            StringBuilder sb = new StringBuilder(4096);
+            sb.append('{');
+            sb.append("\"now\":").append(now).append(',');
+
+            // health
+            sb.append("\"health\":{")
+              .append("\"score\":").append(health.score()).append(',')
+              .append("\"label\":").append(JsonUtil.escape(health.label())).append(',')
+              .append("\"lines\":").append(JsonUtil.stringList(health.lines()))
+              .append("},");
+
+            // stats
+            sb.append("\"stats\":{")
+              .append("\"attempts\":").append(stats.attempts()).append(',')
+              .append("\"successes\":").append(stats.successes()).append(',')
+              .append("\"failures\":").append(stats.failures()).append(',')
+              .append("\"rejected\":").append(stats.rejected()).append(',')
+              .append("\"lockedNow\":").append(stats.lockedNow()).append(',')
+              .append("\"blockedIps\":").append(stats.blockedIps()).append(',')
+              .append("\"alerts\":").append(stats.alerts())
+              .append("},");
+
+            // accounts
+            sb.append("\"accounts\":[");
+            for (int i = 0; i < accounts.size(); i++) {
+                if (i > 0) sb.append(',');
+                AuthService.AccountStatus a = accounts.get(i);
+                sb.append('{')
+                  .append("\"username\":").append(JsonUtil.escape(a.username())).append(',')
+                  .append("\"locked\":").append(a.locked()).append(',')
+                  .append("\"remainingMs\":").append(a.remainingMs()).append(',')
+                  .append("\"failures\":").append(a.failures()).append(',')
+                  .append("\"distinctIps\":").append(a.distinctIps()).append(',')
+                  .append("\"risk\":").append(a.risk()).append(',')
+                  .append("\"level\":").append(JsonUtil.escape(a.level().name())).append(',')
+                  .append("\"timesLocked\":").append(a.timesLocked())
+                  .append('}');
+            }
+            sb.append("],");
+
+            // ips
+            sb.append("\"ips\":[");
+            for (int i = 0; i < ips.size(); i++) {
+                if (i > 0) sb.append(',');
+                AuthService.IpStatus ip = ips.get(i);
+                sb.append('{')
+                  .append("\"ip\":").append(JsonUtil.escape(ip.ip())).append(',')
+                  .append("\"failures\":").append(ip.failures()).append(',')
+                  .append("\"distinctUsers\":").append(ip.distinctUsers()).append(',')
+                  .append("\"risk\":").append(ip.risk()).append(',')
+                  .append("\"level\":").append(JsonUtil.escape(ip.level().name())).append(',')
+                  .append("\"blocked\":").append(ip.blocked())
+                  .append('}');
+            }
+            sb.append("],");
+
+            // newest events first (capped at MAX_EVENTS_RETURNED)
+            sb.append("\"events\":[");
+            int shown = 0;
+            for (int i = events.size() - 1; i >= 0 && shown < MAX_EVENTS_RETURNED; i--, shown++) {
+                if (shown > 0) sb.append(',');
+                sb.append(loginEventJson(events.get(i)));
+            }
+            sb.append("],");
+
+            // alerts (newest first)
+            sb.append("\"alerts\":[");
+            for (int i = alerts.size() - 1, idx = 0; i >= 0; i--, idx++) {
+                if (idx > 0) sb.append(',');
+                sb.append(alertJson(alerts.get(i)));
+            }
+            sb.append("],");
+
+            // timeline (chronological order for replay)
+            long t0 = timeline.isEmpty() ? 0 : timeline.get(0).getTimestamp();
+            sb.append("\"timeline\":[");
+            for (int i = 0; i < timeline.size(); i++) {
+                if (i > 0) sb.append(',');
+                TimelineEntry t = timeline.get(i);
+                sb.append('{')
+                  .append("\"offsetSec\":").append(String.format(java.util.Locale.ROOT, "%.1f", (t.getTimestamp() - t0) / 1000.0)).append(',')
+                  .append("\"timestamp\":").append(t.getTimestamp()).append(',')
+                  .append("\"time\":").append(JsonUtil.escape(TIME_FMT.format(Instant.ofEpochMilli(t.getTimestamp())))).append(',')
+                  .append("\"kind\":").append(JsonUtil.escape(t.getKind().name())).append(',')
+                  .append("\"level\":").append(t.getLevel() == null ? "null" : JsonUtil.escape(t.getLevel().name())).append(',')
+                  .append("\"label\":").append(JsonUtil.escape(t.label())).append(',')
+                  .append("\"text\":").append(JsonUtil.escape(t.getText()))
+                  .append('}');
+            }
+            sb.append("],");
+
+            // blocklist
+            sb.append("\"blocklist\":[");
+            int bIdx = 0;
+            for (Map.Entry<String, String> b : blocklist.entrySet()) {
+                if (bIdx++ > 0) sb.append(',');
+                sb.append('{')
+                  .append("\"ip\":").append(JsonUtil.escape(b.getKey())).append(',')
+                  .append("\"reason\":").append(JsonUtil.escape(b.getValue()))
+                  .append('}');
+            }
+            sb.append("],");
+
+            // config
+            sb.append("\"config\":{")
+              .append("\"windowSec\":").append(cfg.windowMs / 1000).append(',')
+              .append("\"bruteForceThreshold\":").append(cfg.bruteForceThreshold).append(',')
+              .append("\"ipAttackThreshold\":").append(cfg.ipAttackThreshold).append(',')
+              .append("\"enumerationThreshold\":").append(cfg.enumerationThreshold).append(',')
+              .append("\"distributedIps\":").append(cfg.distributedIps).append(',')
+              .append("\"distributedFailures\":").append(cfg.distributedFailures).append(',')
+              .append("\"suspiciousSuccessFailures\":").append(cfg.suspiciousSuccessFailures).append(',')
+              .append("\"lockDurationSec\":").append(cfg.lockDurationMs / 1000).append(',')
+              .append("\"autoLock\":").append(cfg.autoLock).append(',')
+              .append("\"autoBlock\":").append(cfg.autoBlock).append(',')
+              .append("\"summary\":").append(JsonUtil.escape(cfg.summary()))
+              .append("},");
+
+            // demo users
+            sb.append("\"demoUsers\":[");
+            int uIdx = 0;
+            for (Map.Entry<String, String> u : AuthService.DEMO_USERS.entrySet()) {
+                if (uIdx++ > 0) sb.append(',');
+                sb.append('{')
+                  .append("\"username\":").append(JsonUtil.escape(u.getKey())).append(',')
+                  .append("\"password\":").append(JsonUtil.escape(u.getValue()))
+                  .append('}');
+            }
+            sb.append(']');
+
+            sb.append('}');
+            return sb.toString();
+        }
+    }
+
+    private String loginResultJson(LoginResult r) {
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"ok\":true,")
+          .append("\"message\":").append(JsonUtil.escape(r.getMessage())).append(',')
+          .append("\"risk\":").append(r.getRisk()).append(',')
+          .append("\"event\":").append(loginEventJson(r.getEvent())).append(',')
+          .append("\"alerts\":[");
+        List<ThreatAlert> alerts = r.getAlerts();
+        for (int i = 0; i < alerts.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(alertJson(alerts.get(i)));
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    private String loginEventJson(LoginEvent ev) {
+        return "{"
+                + "\"username\":" + JsonUtil.escape(ev.getUsername()) + ","
+                + "\"ip\":" + JsonUtil.escape(ev.getIp()) + ","
+                + "\"outcome\":" + JsonUtil.escape(ev.getOutcome().name()) + ","
+                + "\"timestamp\":" + ev.getTimestamp() + ","
+                + "\"time\":" + JsonUtil.escape(ev.timeText())
+                + "}";
+    }
+
+    private String alertJson(ThreatAlert a) {
+        return "{"
+                + "\"timestamp\":" + a.getTimestamp() + ","
+                + "\"time\":" + JsonUtil.escape(TIME_FMT.format(Instant.ofEpochMilli(a.getTimestamp()))) + ","
+                + "\"type\":" + JsonUtil.escape(a.getType().name()) + ","
+                + "\"typeLabel\":" + JsonUtil.escape(a.getType().getLabel()) + ","
+                + "\"level\":" + JsonUtil.escape(a.getLevel().name()) + ","
+                + "\"subject\":" + JsonUtil.escape(a.getSubject()) + ","
+                + "\"riskScore\":" + a.getRiskScore() + ","
+                + "\"explanation\":" + JsonUtil.escape(a.getExplanation()) + ","
+                + "\"action\":" + JsonUtil.escape(a.getAction()) + ","
+                + "\"evidence\":" + JsonUtil.stringList(a.getEvidence())
+                + "}";
+    }
+
+    private static String errorJson(String message) {
+        return "{\"ok\":false,\"message\":" + JsonUtil.escape(message) + "}";
+    }
+
+    // =====================================================================
+    //  HTTP Utilities
+    // =====================================================================
+
+    private static boolean requireMethod(HttpExchange ex, String expected) throws IOException {
+        if (expected.equalsIgnoreCase(ex.getRequestMethod())) return true;
+        sendJson(ex, 405, errorJson("Method not allowed"));
+        return false;
+    }
+
+    private static Map<String, Object> readJsonBody(HttpExchange ex) throws IOException {
+        try (InputStream is = ex.getRequestBody()) {
+            String raw = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+            if (raw.isBlank()) return Map.of();
+            return JsonUtil.parseObject(raw);
+        } catch (IllegalArgumentException e) {
+            sendJson(ex, 400, errorJson("Invalid JSON payload: " + e.getMessage()));
+            return null;
+        }
+    }
+
+    private static void sendJson(HttpExchange ex, int status, String json) throws IOException {
+        sendText(ex, status, "application/json; charset=utf-8", json);
+    }
+
+    private static void sendText(HttpExchange ex, int status, String contentType, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", contentType);
+        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        ex.sendResponseHeaders(status, bytes.length);
+        try (OutputStream os = ex.getResponseBody()) {
+            os.write(bytes);
+        }
+    }
+
+    private static String contentType(String path) {
+        if (path.endsWith(".html")) return "text/html; charset=utf-8";
+        if (path.endsWith(".css")) return "text/css; charset=utf-8";
+        if (path.endsWith(".js")) return "application/javascript; charset=utf-8";
+        if (path.endsWith(".svg")) return "image/svg+xml";
+        return "application/octet-stream";
+    }
+
+    private static int resolvePort(String[] args) {
+        for (String arg : args) {
+            if (!arg.startsWith("--")) {
+                try {
+                    return Integer.parseInt(arg);
+                } catch (NumberFormatException ignored) {
+                    // fall through
+                }
+            }
+        }
+        String env = System.getenv("PORT");
+        if (env != null && !env.isBlank()) {
+            try {
+                return Integer.parseInt(env.trim());
+            } catch (NumberFormatException ignored) {
+                // fall through
+            }
+        }
+        return DEFAULT_PORT;
+    }
+
+    private static boolean hasFlag(String[] args, String flag) {
+        for (String a : args) {
+            if (flag.equalsIgnoreCase(a)) return true;
+        }
+        return false;
+    }
+
+    private static Path resolveWebRoot() {
+        Path direct = Paths.get("web");
+        if (Files.isDirectory(direct)) return direct.toAbsolutePath().normalize();
+        Path nested = Paths.get("CyberShield", "web");
+        if (Files.isDirectory(nested)) return nested.toAbsolutePath().normalize();
+        return direct.toAbsolutePath().normalize();
+    }
+}

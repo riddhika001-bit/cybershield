@@ -1,0 +1,723 @@
+(() => {
+  "use strict";
+
+  const POLL_MS = 1000;
+  const CIRCUMFERENCE = 2 * Math.PI * 50; // r=50
+
+  let latestState = null;
+  let scenarios = [];
+  let selectedAlertIdx = -1;
+  let alertFilter = "ALL";
+  let toastTimer = null;
+
+  // App-level attack simulation state so switching tabs keeps running smoothly
+  const sim = {
+    running: false,
+    queue: [],
+    index: 0,
+    timerId: null,
+    rows: []
+  };
+
+  // Replay state
+  const replay = {
+    playing: false,
+    timerId: null,
+    pos: 0,
+    entries: []
+  };
+
+  // ---------- Helpers ----------
+  function $(id) { return document.getElementById(id); }
+
+  function esc(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 3000);
+  }
+
+  async function apiGet(url) {
+    const res = await fetch(url, { cache: "no-store" });
+    return res.json();
+  }
+
+  async function apiPost(url, payload) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {})
+    });
+    const data = await res.json();
+    if (!res.ok && data && data.message) {
+      throw new Error(data.message);
+    }
+    return data;
+  }
+
+  function levelBadgeClass(level) {
+    switch (level) {
+      case "CRITICAL": return "badge-critical";
+      case "HIGH": return "badge-danger";
+      case "MEDIUM": return "badge-warn";
+      case "LOW": return "badge-ok";
+      default: return "badge-muted";
+    }
+  }
+
+  function outcomeBadgeClass(outcome) {
+    switch (outcome) {
+      case "SUCCESS": return "badge-ok";
+      case "WRONG_PASSWORD":
+      case "UNKNOWN_USER": return "badge-warn";
+      case "ACCOUNT_LOCKED":
+      case "IP_BLOCKED": return "badge-danger";
+      default: return "badge-muted";
+    }
+  }
+
+  function riskColor(risk) {
+    if (risk >= 80) return "#fb7185";
+    if (risk >= 50) return "#ef4444";
+    if (risk >= 25) return "#f59e0b";
+    return "#22c55e";
+  }
+
+  function scoreColor(score) {
+    if (score >= 80) return "#22c55e";
+    if (score >= 50) return "#f59e0b";
+    return "#ef4444";
+  }
+
+  // ---------- Tabs ----------
+  function initTabs() {
+    document.querySelectorAll(".tab").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.tab;
+        document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t === btn));
+        document.querySelectorAll(".tab-panel").forEach(p => {
+          p.classList.toggle("active", p.id === "tab-" + target);
+        });
+      });
+    });
+  }
+
+  // ---------- Render State ----------
+  function renderState(s) {
+    latestState = s;
+
+    // Health gauge
+    const score = s.health.score;
+    const color = scoreColor(score);
+    const offset = CIRCUMFERENCE * (1 - score / 100);
+    const arc = $("gauge-arc");
+    arc.style.strokeDashoffset = String(offset);
+    arc.style.stroke = color;
+    $("health-score-num").textContent = String(score);
+    $("health-score-num").style.color = color;
+
+    const statusBadge = $("health-status-badge");
+    statusBadge.textContent = s.health.label;
+    statusBadge.className = "badge " + (score >= 80 ? "badge-ok" : score >= 50 ? "badge-warn" : "badge-danger");
+
+    // Breakdown
+    const bd = $("health-breakdown");
+    bd.innerHTML = s.health.lines.map(l => `<li>${esc(l)}</li>`).join("")
+      + `<li class="breakdown-total">= ${esc(score)} / 100 (${esc(s.health.label)})</li>`;
+
+    // KPIs
+    $("stat-attempts").textContent = s.stats.attempts;
+    $("stat-successes").textContent = s.stats.successes;
+    $("stat-failures").textContent = s.stats.failures;
+    $("stat-rejected").textContent = s.stats.rejected;
+    $("stat-locked").textContent = s.stats.lockedNow;
+    $("stat-blocked").textContent = s.stats.blockedIps;
+    $("stat-alerts").textContent = s.stats.alerts;
+    $("alerts-count-badge").textContent = s.stats.alerts;
+    $("window-summary-pill").textContent = `Window: ${s.config.windowSec}s`;
+
+    // Accounts table
+    const accBody = $("accounts-tbody");
+    accBody.innerHTML = s.accounts.map(a => {
+      const secs = Math.ceil(a.remainingMs / 1000);
+      const statusHtml = a.locked
+        ? `<span class="badge badge-danger">LOCKED (${secs}s)</span>`
+        : `<span class="badge badge-ok">ACTIVE</span>`;
+      const actionHtml = a.locked
+        ? `<button class="btn btn-sm btn-secondary" data-unlock="${esc(a.username)}">Unlock</button>`
+        : `<span class="muted-small">—</span>`;
+      return `<tr>
+        <td class="mono">${esc(a.username)}</td>
+        <td>${statusHtml}</td>
+        <td>${a.failures}</td>
+        <td>${a.distinctIps}</td>
+        <td>
+          <div class="risk-cell">
+            <div class="risk-track"><div class="risk-fill" style="width:${a.risk}%;background:${riskColor(a.risk)}"></div></div>
+            <span class="mono">${a.risk}</span>
+          </div>
+        </td>
+        <td><span class="badge ${levelBadgeClass(a.level)}">${esc(a.level)}</span></td>
+        <td>${a.timesLocked}</td>
+        <td>${actionHtml}</td>
+      </tr>`;
+    }).join("");
+
+    // IPs table
+    const ipBody = $("ips-tbody");
+    if (s.ips.length === 0) {
+      ipBody.innerHTML = `<tr><td colspan="7" class="muted-small">No active or blocked IPs in window yet.</td></tr>`;
+    } else {
+      ipBody.innerHTML = s.ips.map(ip => {
+        const statusHtml = ip.blocked
+          ? `<span class="badge badge-danger">BLOCKED</span>`
+          : `<span class="badge badge-ok">ACTIVE</span>`;
+        const actionBtn = ip.blocked
+          ? `<button class="btn btn-sm btn-secondary" data-unblock="${esc(ip.ip)}">Unblock</button>`
+          : `<button class="btn btn-sm btn-danger" data-block="${esc(ip.ip)}">Block</button>`;
+        return `<tr>
+          <td class="mono">${esc(ip.ip)}</td>
+          <td>${ip.failures}</td>
+          <td>${ip.distinctUsers}</td>
+          <td>
+            <div class="risk-cell">
+              <div class="risk-track"><div class="risk-fill" style="width:${ip.risk}%;background:${riskColor(ip.risk)}"></div></div>
+              <span class="mono">${ip.risk}</span>
+            </div>
+          </td>
+          <td><span class="badge ${levelBadgeClass(ip.level)}">${esc(ip.level)}</span></td>
+          <td>${statusHtml}</td>
+          <td>${actionBtn}</td>
+        </tr>`;
+      }).join("");
+    }
+
+    // Events table
+    $("events-count-label").textContent = `${s.events.length} shown (newest first)`;
+    const evBody = $("events-tbody");
+    if (s.events.length === 0) {
+      evBody.innerHTML = `<tr><td colspan="4" class="muted-small">No login attempts recorded yet. Try Attack Simulation or Manual Login.</td></tr>`;
+    } else {
+      evBody.innerHTML = s.events.map(e => `<tr>
+        <td class="mono">${esc(e.time)}</td>
+        <td class="mono">${esc(e.username)}</td>
+        <td class="mono">${esc(e.ip)}</td>
+        <td><span class="badge ${outcomeBadgeClass(e.outcome)}">${esc(e.outcome)}</span></td>
+      </tr>`).join("");
+    }
+
+    renderAlerts(s.alerts);
+    renderAdmin(s);
+    syncReplayFromState(s.timeline);
+  }
+
+  // ---------- Alerts ----------
+  function renderAlerts(alerts) {
+    const filtered = alertFilter === "ALL" ? alerts : alerts.filter(a => a.level === alertFilter);
+    const tbody = $("alerts-tbody");
+    if (filtered.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted-small">No alerts matching filter. Run an attack from Attack Simulation.</td></tr>`;
+      if (alerts.length === 0) {
+        selectedAlertIdx = -1;
+        $("alert-detail").className = "detail-box empty-state";
+        $("alert-detail").textContent = "No alerts yet. Run an attack from Attack Simulation or click 'Simulate Full Assault'.";
+      }
+      return;
+    }
+
+    if (selectedAlertIdx < 0 || selectedAlertIdx >= filtered.length) {
+      selectedAlertIdx = 0;
+    }
+
+    tbody.innerHTML = filtered.map((a, idx) => `
+      <tr class="clickable-row ${idx === selectedAlertIdx ? "selected" : ""}" data-alert-idx="${idx}">
+        <td class="mono">${esc(a.time)}</td>
+        <td><span class="badge ${levelBadgeClass(a.level)}">${esc(a.level)}</span></td>
+        <td>${esc(a.typeLabel)}</td>
+        <td class="mono">${esc(a.subject)}</td>
+        <td class="mono">${a.riskScore}</td>
+        <td>${esc(a.action)}</td>
+      </tr>
+    `).join("");
+
+    showAlertDetail(filtered[selectedAlertIdx]);
+  }
+
+  function showAlertDetail(a) {
+    if (!a) return;
+    const box = $("alert-detail");
+    box.className = "detail-box";
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <strong>${esc(a.typeLabel)}</strong>
+        <span class="badge ${levelBadgeClass(a.level)}">${esc(a.level)} &bull; Risk ${a.riskScore}/100</span>
+      </div>
+      <div class="muted-small" style="margin-top:4px;">Subject: <span class="mono">${esc(a.subject)}</span> &bull; ${esc(a.time)}</div>
+      <div class="detail-section">
+        <h3>Why It Was Flagged</h3>
+        <div>${esc(a.explanation)}</div>
+      </div>
+      <div class="detail-section">
+        <h3>Automatic Response</h3>
+        <div>${esc(a.action)}</div>
+      </div>
+      <div class="detail-section">
+        <h3>Evidence Inside Sliding Window</h3>
+        <ul class="evidence-list">
+          ${a.evidence.map(ev => `<li>${esc(ev)}</li>`).join("")}
+        </ul>
+      </div>
+    `;
+  }
+
+  // ---------- Replay ----------
+  function syncReplayFromState(timeline) {
+    if (replay.playing) return;
+    replay.entries = timeline;
+    const slider = $("replay-slider");
+    slider.max = String(timeline.length);
+    slider.value = String(timeline.length);
+    replay.pos = timeline.length;
+    renderReplayUpTo(replay.pos);
+  }
+
+  function renderReplayUpTo(count) {
+    const tbody = $("replay-tbody");
+    const entries = replay.entries;
+    if (!entries || entries.length === 0) {
+      $("replay-info").textContent = "No events yet.";
+      tbody.innerHTML = `<tr><td colspan="4" class="muted-small">Run an attack or manual login to record timeline events.</td></tr>`;
+      return;
+    }
+
+    const n = Math.max(0, Math.min(count, entries.length));
+    $("replay-info").textContent = `Showing ${n} of ${entries.length} timeline events`;
+    tbody.innerHTML = entries.slice(0, n).map(t => {
+      let badgeCls = "badge-muted";
+      if (t.kind === "LOGIN_OK") badgeCls = "badge-ok";
+      else if (t.kind === "LOGIN_FAIL") badgeCls = "badge-warn";
+      else if (t.kind === "LOGIN_REJECTED") badgeCls = "badge-danger";
+      else if (t.kind === "ALERT") badgeCls = levelBadgeClass(t.level);
+      else if (t.kind === "ACTION") badgeCls = "badge-info";
+
+      return `<tr>
+        <td class="mono">+${esc(t.offsetSec)}s</td>
+        <td class="mono">${esc(t.time)}</td>
+        <td><span class="badge ${badgeCls}">${esc(t.label)}</span></td>
+        <td>${esc(t.text)}</td>
+      </tr>`;
+    }).join("");
+  }
+
+  function stopReplay() {
+    replay.playing = false;
+    clearInterval(replay.timerId);
+    replay.timerId = null;
+  }
+
+  function startReplay() {
+    stopReplay();
+    replay.entries = latestState ? latestState.timeline : [];
+    if (!replay.entries.length) {
+      showToast("Nothing to replay yet — run an attack first.");
+      return;
+    }
+    replay.pos = 0;
+    replay.playing = true;
+    const slider = $("replay-slider");
+    slider.max = String(replay.entries.length);
+    slider.value = "0";
+    renderReplayUpTo(0);
+
+    const speed = parseFloat($("replay-speed").value) || 1;
+    const delay = Math.max(80, Math.round(600 / speed));
+    replay.timerId = setInterval(() => {
+      replay.pos++;
+      if (replay.pos > replay.entries.length) {
+        stopReplay();
+        return;
+      }
+      slider.value = String(replay.pos);
+      renderReplayUpTo(replay.pos);
+    }, delay);
+  }
+
+  // ---------- Simulation ----------
+  function renderSimTable() {
+    const tbody = $("sim-tbody");
+    if (sim.rows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted-small">No simulation run yet.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = sim.rows.map(r => `<tr>
+      <td class="mono">${r.num}</td>
+      <td class="mono">${esc(r.username)}</td>
+      <td class="mono">${esc(r.ip)}</td>
+      <td><span class="badge ${outcomeBadgeClass(r.outcome)}">${esc(r.outcome)}</span></td>
+      <td class="mono">${r.risk}</td>
+      <td>${esc(r.note || "—")}</td>
+    </tr>`).join("");
+  }
+
+  function stopSimulation(statusMsg) {
+    clearTimeout(sim.timerId);
+    sim.timerId = null;
+    sim.running = false;
+    $("sim-start-btn").disabled = false;
+    $("sim-instant-btn").disabled = false;
+    $("sim-scenario").disabled = false;
+    $("sim-stop-btn").disabled = true;
+    $("sim-running-badge").classList.add("hidden");
+    $("sim-status").textContent = statusMsg;
+  }
+
+  async function stepSimulation() {
+    if (!sim.running || sim.index >= sim.queue.length) {
+      stopSimulation("Attack finished! Check Dashboard, Alerts, and Replay.");
+      return;
+    }
+    const attempt = sim.queue[sim.index++];
+    try {
+      const res = await apiPost("/api/login", attempt);
+      const note = (res.alerts || [])
+        .map(a => `[${a.level}] ${a.typeLabel} -> ${a.action}`)
+        .join("  |  ");
+      sim.rows.push({
+        num: sim.index,
+        username: attempt.username,
+        ip: attempt.ip,
+        outcome: res.event.outcome,
+        risk: res.risk,
+        note
+      });
+      renderSimTable();
+      const pct = Math.round((sim.index / sim.queue.length) * 100);
+      $("sim-progress-fill").style.width = pct + "%";
+      $("sim-status").textContent = `Running step ${sim.index} / ${sim.queue.length}...`;
+
+      if (sim.index >= sim.queue.length) {
+        stopSimulation("Attack finished! Check Dashboard, Alerts, and Replay.");
+        refreshState();
+      } else {
+        const delay = parseInt($("sim-delay").value, 10) || 350;
+        sim.timerId = setTimeout(stepSimulation, delay);
+      }
+    } catch (err) {
+      stopSimulation("Simulation error: " + err.message);
+    }
+  }
+
+  function startSimulation(scenarioId) {
+    const sc = scenarios.find(x => x.id === scenarioId);
+    if (!sc) return;
+    stopSimulation("");
+    sim.queue = sc.attempts.slice();
+    sim.index = 0;
+    sim.rows = [];
+    sim.running = true;
+    $("sim-start-btn").disabled = true;
+    $("sim-instant-btn").disabled = true;
+    $("sim-scenario").disabled = true;
+    $("sim-stop-btn").disabled = false;
+    $("sim-running-badge").classList.remove("hidden");
+    $("sim-progress-fill").style.width = "0%";
+    renderSimTable();
+    stepSimulation();
+  }
+
+  async function runScenarioInstant(scenarioId) {
+    try {
+      const res = await apiPost("/api/simulate/instant", { scenario: scenarioId });
+      sim.rows = (res.results || []).map((r, i) => ({
+        num: i + 1,
+        username: r.event.username,
+        ip: r.event.ip,
+        outcome: r.event.outcome,
+        risk: r.risk,
+        note: (r.alerts || []).map(a => `[${a.level}] ${a.typeLabel} -> ${a.action}`).join(" | ")
+      }));
+      $("sim-progress-fill").style.width = "100%";
+      $("sim-status").textContent = `Instant run completed (${res.count} attempts).`;
+      renderSimTable();
+      showToast(`Executed ${scenarioId} (${res.count} attempts).`);
+      await refreshState();
+    } catch (err) {
+      showToast("Error: " + err.message);
+    }
+  }
+
+  // ---------- Admin & Demo Users ----------
+  let adminInitialized = false;
+
+  function renderAdmin(s) {
+    // Demo users table + unlock dropdown (populate once or when needed)
+    if (!adminInitialized) {
+      adminInitialized = true;
+      $("demo-users-tbody").innerHTML = s.demoUsers.map(u => `
+        <tr>
+          <td class="mono">${esc(u.username)}</td>
+          <td class="mono">${esc(u.password)}</td>
+          <td><button class="btn btn-sm btn-secondary" type="button" data-fill-user="${esc(u.username)}" data-fill-pass="${esc(u.password)}">Fill</button></td>
+        </tr>
+      `).join("");
+
+      $("unlock-user-select").innerHTML = s.demoUsers
+        .map(u => `<option value="${esc(u.username)}">${esc(u.username)}</option>`)
+        .join("");
+    }
+
+    // Blocklist table
+    const blBody = $("blocklist-tbody");
+    if (s.blocklist.length === 0) {
+      blBody.innerHTML = `<tr><td colspan="3" class="muted-small">Blocklist is empty.</td></tr>`;
+    } else {
+      blBody.innerHTML = s.blocklist.map(b => `<tr>
+        <td class="mono">${esc(b.ip)}</td>
+        <td>${esc(b.reason)}</td>
+        <td><button class="btn btn-sm btn-secondary" type="button" data-unblock="${esc(b.ip)}">Unblock</button></td>
+      </tr>`).join("");
+    }
+
+    // Config checkboxes
+    $("cfg-autolock").checked = Boolean(s.config.autoLock);
+    $("cfg-autoblock").checked = Boolean(s.config.autoBlock);
+
+    // Rules display
+    const c = s.config;
+    const rules = [
+      ["Sliding Window", `${c.windowSec} seconds`],
+      ["Brute-force Rule", `${c.bruteForceThreshold} failures / account`],
+      ["IP Attack (Spray)", `${c.ipAttackThreshold} failures / IP`],
+      ["Credential Stuffing", `${c.enumerationThreshold} distinct users / IP`],
+      ["Distributed Attack", `${c.distributedIps}+ IPs & ${c.distributedFailures}+ failures`],
+      ["Suspicious Success", `Login after ${c.suspiciousSuccessFailures}+ failures`],
+      ["Account Lock Duration", `${c.lockDurationSec} seconds`]
+    ];
+    $("rules-grid").innerHTML = rules.map(([k, v]) => `
+      <div class="rule-chip">
+        <span>${esc(k)}</span>
+        <strong>${esc(v)}</strong>
+      </div>
+    `).join("");
+  }
+
+  // ---------- Event Wiring ----------
+  function initActions() {
+    // Quick topbar actions
+    $("quick-assault-btn").addEventListener("click", () => runScenarioInstant("FULL_ASSAULT"));
+    $("quick-reset-btn").addEventListener("click", async () => {
+      stopSimulation("System reset.");
+      await apiPost("/api/admin/reset");
+      sim.rows = [];
+      renderSimTable();
+      $("sim-progress-fill").style.width = "0%";
+      showToast("System reset complete.");
+      await refreshState();
+    });
+
+    // Delegated clicks for unlock / block / unblock / alert select / fill login
+    document.addEventListener("click", async (e) => {
+      const unlockUser = e.target.closest("[data-unlock]");
+      if (unlockUser) {
+        const res = await apiPost("/api/admin/unlock", { username: unlockUser.dataset.unlock });
+        showToast(res.message);
+        await refreshState();
+        return;
+      }
+
+      const blockIp = e.target.closest("[data-block]");
+      if (blockIp) {
+        const res = await apiPost("/api/admin/block", { ip: blockIp.dataset.block, reason: "Blocked from dashboard" });
+        showToast(res.message);
+        await refreshState();
+        return;
+      }
+
+      const unblockIp = e.target.closest("[data-unblock]");
+      if (unblockIp) {
+        const res = await apiPost("/api/admin/unblock", { ip: unblockIp.dataset.unblock });
+        showToast(res.message);
+        await refreshState();
+        return;
+      }
+
+      const alertRow = e.target.closest("[data-alert-idx]");
+      if (alertRow && latestState) {
+        selectedAlertIdx = parseInt(alertRow.dataset.alertIdx, 10);
+        renderAlerts(latestState.alerts);
+        return;
+      }
+
+      const fillBtn = e.target.closest("[data-fill-user]");
+      if (fillBtn) {
+        $("login-user").value = fillBtn.dataset.fillUser;
+        $("login-pass").value = fillBtn.dataset.fillPass;
+        showToast(`Filled credentials for '${fillBtn.dataset.fillUser}'`);
+      }
+    });
+
+    // Alert level filters
+    $("alert-filters").addEventListener("click", (e) => {
+      const btn = e.target.closest(".filter-btn");
+      if (!btn) return;
+      alertFilter = btn.dataset.level;
+      selectedAlertIdx = 0;
+      document.querySelectorAll(".filter-btn").forEach(b => b.classList.toggle("active", b === btn));
+      if (latestState) renderAlerts(latestState.alerts);
+    });
+
+    // Simulation controls
+    $("sim-delay").addEventListener("input", (e) => {
+      $("sim-delay-val").textContent = `${e.target.value} ms`;
+    });
+    $("sim-start-btn").addEventListener("click", () => startSimulation($("sim-scenario").value));
+    $("sim-stop-btn").addEventListener("click", () => stopSimulation("Stopped by user."));
+    $("sim-instant-btn").addEventListener("click", () => runScenarioInstant($("sim-scenario").value));
+
+    // Replay controls
+    $("replay-start-btn").addEventListener("click", startReplay);
+    $("replay-pause-btn").addEventListener("click", stopReplay);
+    $("replay-all-btn").addEventListener("click", () => {
+      stopReplay();
+      if (latestState) syncReplayFromState(latestState.timeline);
+    });
+    $("replay-slider").addEventListener("input", (e) => {
+      stopReplay();
+      replay.pos = parseInt(e.target.value, 10) || 0;
+      renderReplayUpTo(replay.pos);
+    });
+
+    // Manual login form
+    $("login-ip-preset").addEventListener("change", (e) => {
+      if (e.target.value) $("login-ip").value = e.target.value;
+    });
+    $("login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const payload = {
+        username: $("login-user").value.trim(),
+        password: $("login-pass").value,
+        ip: $("login-ip").value.trim()
+      };
+      try {
+        const res = await apiPost("/api/login", payload);
+        $("login-pass").value = "";
+        const ok = res.event.outcome === "SUCCESS";
+        const box = $("login-result-box");
+        box.className = "detail-box";
+        const alertsHtml = (res.alerts && res.alerts.length)
+          ? res.alerts.map(a => `
+              <div class="detail-section">
+                <h3>Alert Triggered: [${esc(a.level)}] ${esc(a.typeLabel)}</h3>
+                <div><strong>Why:</strong> ${esc(a.explanation)}</div>
+                <div><strong>Action:</strong> ${esc(a.action)}</div>
+              </div>`).join("")
+          : `<div class="detail-section"><span class="muted-small">No threat rule fired on this attempt.</span></div>`;
+
+        box.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong class="${ok ? "text-ok" : "text-danger"}">${esc(res.message)}</strong>
+            <span class="badge ${outcomeBadgeClass(res.event.outcome)}">${esc(res.event.outcome)}</span>
+          </div>
+          <div class="muted-small" style="margin-top:6px;">
+            Current Risk Score (user/IP): <strong class="mono">${res.risk} / 100</strong>
+          </div>
+          ${alertsHtml}
+        `;
+        await refreshState();
+      } catch (err) {
+        const box = $("login-result-box");
+        box.className = "detail-box";
+        box.innerHTML = `<strong class="text-danger">${esc(err.message)}</strong>`;
+      }
+    });
+
+    // Admin block IP form
+    $("block-ip-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const res = await apiPost("/api/admin/block", {
+          ip: $("block-ip-input").value.trim(),
+          reason: $("block-reason-input").value.trim()
+        });
+        $("admin-feedback").textContent = res.message;
+        $("block-ip-input").value = "";
+        $("block-reason-input").value = "";
+        await refreshState();
+      } catch (err) {
+        $("admin-feedback").textContent = err.message;
+      }
+    });
+
+    // Admin unlock button
+    $("unlock-user-btn").addEventListener("click", async () => {
+      const username = $("unlock-user-select").value;
+      const res = await apiPost("/api/admin/unlock", { username });
+      $("admin-feedback").textContent = res.message;
+      await refreshState();
+    });
+
+    // Config checkboxes
+    $("cfg-autolock").addEventListener("change", async (e) => {
+      await apiPost("/api/admin/config", { autoLock: e.target.checked });
+      showToast(`Auto-lock ${e.target.checked ? "enabled" : "disabled"}.`);
+    });
+    $("cfg-autoblock").addEventListener("change", async (e) => {
+      await apiPost("/api/admin/config", { autoBlock: e.target.checked });
+      showToast(`Auto-block ${e.target.checked ? "enabled" : "disabled"}.`);
+    });
+
+    // Reset button in Admin tab
+    $("admin-reset-btn").addEventListener("click", async () => {
+      if (!confirm("Clear all logs, alerts, locks and the IP blocklist?")) return;
+      stopSimulation("System reset.");
+      await apiPost("/api/admin/reset");
+      sim.rows = [];
+      renderSimTable();
+      $("sim-progress-fill").style.width = "0%";
+      $("admin-feedback").textContent = "System reset complete.";
+      await refreshState();
+    });
+  }
+
+  // ---------- Polling ----------
+  async function refreshState() {
+    try {
+      const state = await apiGet("/api/state");
+      const pill = $("conn-pill");
+      pill.className = "pill pill-live";
+      pill.innerHTML = `<span class="dot"></span> LIVE`;
+      renderState(state);
+    } catch {
+      const pill = $("conn-pill");
+      pill.className = "pill pill-off";
+      pill.innerHTML = `<span class="dot"></span> OFFLINE`;
+    }
+  }
+
+  async function boot() {
+    initTabs();
+    initActions();
+    try {
+      scenarios = await apiGet("/api/scenarios");
+      $("sim-scenario").innerHTML = scenarios
+        .map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`)
+        .join("");
+    } catch (err) {
+      showToast("Failed to load attack scenarios.");
+    }
+    await refreshState();
+    setInterval(refreshState, POLL_MS);
+  }
+
+  boot();
+})();

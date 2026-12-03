@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CyberShield — Suspicious Login Detection Dashboard</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L4 5v6c0 5.25 3.4 10.15 8 11.5 4.6-1.35 8-6.25 8-11.5V5l-8-3z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <h1>CyberShield <span class="tag">SOC ENGINE</span></h1>
+          <p class="subtitle">HashMap + Sliding Window Threat Detection (No AI)</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="conn-pill" class="pill pill-live">
+          <span class="dot"></span> LIVE
+        </span>
+        <button id="quick-assault-btn" class="btn btn-primary" type="button">
+          Simulate Full Assault
+        </button>
+        <button id="quick-reset-btn" class="btn btn-ghost" type="button">
+          Reset
+        </button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Dashboard sections">
+      <button class="tab active" data-tab="dashboard" type="button">
+        Dashboard
+      </button>
+      <button class="tab" data-tab="simulation" type="button">
+        Attack Simulation <span id="sim-running-badge" class="tab-badge hidden">RUN</span>
+      </button>
+      <button class="tab" data-tab="alerts" type="button">
+        Threat Alerts <span id="alerts-count-badge" class="tab-badge">0</span>
+      </button>
+      <button class="tab" data-tab="replay" type="button">
+        Attack Replay
+      </button>
+      <button class="tab" data-tab="login" type="button">
+        Manual Login
+      </button>
+      <button class="tab" data-tab="admin" type="button">
+        Admin &amp; Rules
+      </button>
+    </nav>
+
+    <main class="content">
+      <!-- ==================== TAB 1: DASHBOARD ==================== -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <div class="top-grid">
+          <div class="card health-card">
+            <div class="card-header">
+              <h2>Security Health Score</h2>
+              <span id="health-status-badge" class="badge badge-ok">SECURE</span>
+            </div>
+            <div class="gauge-wrap">
+              <svg class="gauge" viewBox="0 0 120 120">
+                <circle class="gauge-bg" cx="60" cy="60" r="50" />
+                <circle id="gauge-arc" class="gauge-arc" cx="60" cy="60" r="50"
+                        stroke-dasharray="314.16" stroke-dashoffset="0" />
+              </svg>
+              <div class="gauge-center">
+                <span id="health-score-num" class="gauge-num">100</span>
+                <span class="gauge-unit">/ 100</span>
+              </div>
+            </div>
+            <p class="muted-note">Auto-recovers as the 60s sliding window slides &amp; locks expire</p>
+          </div>
+
+          <div class="card breakdown-card">
+            <div class="card-header">
+              <h2>Why This Score?</h2>
+              <span class="muted-small">Explainable Penalties</span>
+            </div>
+            <ul id="health-breakdown" class="breakdown-list"></ul>
+          </div>
+
+          <div class="card kpi-card">
+            <div class="card-header">
+              <h2>Live Telemetry</h2>
+              <span class="muted-small" id="window-summary-pill">Window: 60s</span>
+            </div>
+            <div class="kpi-grid">
+              <div class="kpi-item">
+                <span class="kpi-label">Total Attempts</span>
+                <strong id="stat-attempts" class="kpi-val">0</strong>
+              </div>
+              <div class="kpi-item">
+                <span class="kpi-label">Successful</span>
+                <strong id="stat-successes" class="kpi-val text-ok">0</strong>
+              </div>
+              <div class="kpi-item">
+                <span class="kpi-label">Failed Logins</span>
+                <strong id="stat-failures" class="kpi-val text-warn">0</strong>
+              </div>
+              <div class="kpi-item">
+                <span class="kpi-label">Rejected</span>
+                <strong id="stat-rejected" class="kpi-val text-danger">0</strong>
+              </div>
+              <div class="kpi-item">
+                <span class="kpi-label">Locked Now</span>
+                <strong id="stat-locked" class="kpi-val text-danger">0</strong>
+              </div>
+              <div class="kpi-item">
+                <span class="kpi-label">Blocked IPs</span>
+                <strong id="stat-blocked" class="kpi-val text-danger">0</strong>
+              </div>
+              <div class="kpi-item kpi-wide">
+                <span class="kpi-label">Threat Alerts Raised</span>
+                <strong id="stat-alerts" class="kpi-val">0</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mid-grid">
+          <div class="card">
+            <div class="card-header">
+              <h2>Accounts (Live Sliding Window Risk)</h2>
+              <span class="muted-small">5 demo users</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Account</th>
+                    <th>Status</th>
+                    <th>Failures</th>
+                    <th>IPs</th>
+                    <th>Risk</th>
+                    <th>Level</th>
+                    <th>Locks</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="accounts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Suspicious IP Addresses</h2>
+              <span class="muted-small">Sorted by risk</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>IP Address</th>
+                    <th>Failures</th>
+                    <th>Users</th>
+                    <th>Risk</th>
+                    <th>Level</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="ips-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Live Login Events (Newest First)</h2>
+            <span class="muted-small" id="events-count-label">0 events</span>
+          </div>
+          <div class="table-wrap table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Username</th>
+                  <th>Source IP</th>
+                  <th>Outcome</th>
+                </tr>
+              </thead>
+              <tbody id="events-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: SIMULATION ==================== -->
+      <section id="tab-simulation" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Attack Simulator</h2>
+            <span class="muted-small">Uses reserved documentation IPs (192.0.2.x, 198.51.100.x, 203.0.113.x)</span>
+          </div>
+
+          <div class="sim-controls">
+            <div class="field">
+              <label for="sim-scenario">Scenario</label>
+              <select id="sim-scenario"></select>
+            </div>
+            <div class="field">
+              <label for="sim-delay">Delay between attempts: <strong id="sim-delay-val">350 ms</strong></label>
+              <input id="sim-delay" type="range" min="100" max="1500" step="50" value="350">
+            </div>
+            <div class="btn-group">
+              <button id="sim-start-btn" class="btn btn-primary" type="button">Start Attack</button>
+              <button id="sim-stop-btn" class="btn btn-danger" type="button" disabled>Stop</button>
+              <button id="sim-instant-btn" class="btn btn-secondary" type="button">Run Instantly</button>
+            </div>
+          </div>
+
+          <div class="progress-row">
+            <span id="sim-status" class="muted-small">Choose a scenario and click Start Attack.</span>
+            <div class="progress-track">
+              <div id="sim-progress-fill" class="progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="table-wrap table-scroll-tall">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Username</th>
+                  <th>Source IP</th>
+                  <th>Outcome</th>
+                  <th>Risk</th>
+                  <th>Detection / Automatic Action</th>
+                </tr>
+              </thead>
+              <tbody id="sim-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: ALERTS ==================== -->
+      <section id="tab-alerts" class="tab-panel">
+        <div class="alerts-layout">
+          <div class="card">
+            <div class="card-header">
+              <h2>Threat Alerts (Newest First)</h2>
+              <div class="filter-pills" id="alert-filters">
+                <button class="filter-btn active" data-level="ALL" type="button">All</button>
+                <button class="filter-btn" data-level="CRITICAL" type="button">Critical</button>
+                <button class="filter-btn" data-level="HIGH" type="button">High</button>
+                <button class="filter-btn" data-level="MEDIUM" type="button">Medium</button>
+                <button class="filter-btn" data-level="LOW" type="button">Low</button>
+              </div>
+            </div>
+            <div class="table-wrap table-scroll-tall">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Level</th>
+                    <th>Threat</th>
+                    <th>Subject</th>
+                    <th>Risk</th>
+                    <th>Automatic Action</th>
+                  </tr>
+                </thead>
+                <tbody id="alerts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Explanation &amp; Evidence</h2>
+              <span class="muted-small">Explainable rule output</span>
+            </div>
+            <div id="alert-detail" class="detail-box empty-state">
+              Select any threat alert to inspect why it fired, the sliding-window evidence, and the automatic defense taken.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: REPLAY ==================== -->
+      <section id="tab-replay" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Attack Replay Timeline</h2>
+            <span id="replay-info" class="muted-small">No events yet.</span>
+          </div>
+
+          <div class="replay-controls">
+            <div class="btn-group">
+              <button id="replay-start-btn" class="btn btn-primary" type="button">Replay from Start</button>
+              <button id="replay-pause-btn" class="btn btn-secondary" type="button">Pause</button>
+              <button id="replay-all-btn" class="btn btn-ghost" type="button">Show All</button>
+            </div>
+            <div class="field-inline">
+              <label for="replay-speed">Speed</label>
+              <select id="replay-speed">
+                <option value="0.5">0.5x</option>
+                <option value="1" selected>1x</option>
+                <option value="2">2x</option>
+                <option value="4">4x</option>
+              </select>
+            </div>
+            <div class="scrubber-wrap">
+              <input id="replay-slider" type="range" min="0" max="0" value="0">
+            </div>
+          </div>
+
+          <div class="table-wrap table-scroll-tall">
+            <table>
+              <thead>
+                <tr>
+                  <th>T+</th>
+                  <th>Time</th>
+                  <th>Type</th>
+                  <th>Event / Alert / Action</th>
+                </tr>
+              </thead>
+              <tbody id="replay-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 5: MANUAL LOGIN ==================== -->
+      <section id="tab-login" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Manual Login Test</h2>
+              <span class="muted-small">Test real &amp; wrong credentials</span>
+            </div>
+            <form id="login-form" class="stack-form">
+              <div class="field">
+                <label for="login-user">Username</label>
+                <input id="login-user" type="text" placeholder="e.g. admin" required autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="login-pass">Password</label>
+                <input id="login-pass" type="password" placeholder="Enter password" required>
+              </div>
+              <div class="field">
+                <label for="login-ip">Source IPv4 Address</label>
+                <div class="ip-input-row">
+                  <input id="login-ip" type="text" value="192.168.1.10" required>
+                  <select id="login-ip-preset" aria-label="Preset IP">
+                    <option value="">Presets...</option>
+                    <option value="192.168.1.10">192.168.1.10 (Office)</option>
+                    <option value="10.0.0.25">10.0.0.25 (VPN)</option>
+                    <option value="203.0.113.45">203.0.113.45 (Attacker 1)</option>
+                    <option value="198.51.100.23">198.51.100.23 (Attacker 2)</option>
+                  </select>
+                </div>
+              </div>
+              <button class="btn btn-primary" type="submit">Attempt Login</button>
+            </form>
+
+            <div class="demo-creds">
+              <h3>Demo Accounts</h3>
+              <p class="muted-small">Click "Fill" to test valid login, or enter a wrong password 5 times to trigger brute-force lock.</p>
+              <table>
+                <thead>
+                  <tr><th>Username</th><th>Password</th><th>Quick Fill</th></tr>
+                </thead>
+                <tbody id="demo-users-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Security Engine Decision</h2>
+              <span class="muted-small">Real-time response</span>
+            </div>
+            <div id="login-result-box" class="detail-box empty-state">
+              Submit a login attempt on the left to inspect the engine's outcome, risk calculation, and triggered alerts.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 6: ADMIN & RULES ==================== -->
+      <section id="tab-admin" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Admin IP Blocklist</h2>
+              <span class="muted-small">Blocked IPs are rejected before password check</span>
+            </div>
+            <form id="block-ip-form" class="inline-form">
+              <input id="block-ip-input" type="text" placeholder="IPv4 (e.g. 203.0.113.99)" required>
+              <input id="block-reason-input" type="text" placeholder="Reason (optional)">
+              <button class="btn btn-danger" type="submit">Block IP</button>
+            </form>
+            <div id="admin-feedback" class="feedback-line"></div>
+            <div class="table-wrap table-scroll">
+              <table>
+                <thead>
+                  <tr><th>Blocked IP</th><th>Reason</th><th>Action</th></tr>
+                </thead>
+                <tbody id="blocklist-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="stack-col">
+            <div class="card">
+              <div class="card-header">
+                <h2>Manual Account Unlock</h2>
+              </div>
+              <div class="inline-form">
+                <select id="unlock-user-select"></select>
+                <button id="unlock-user-btn" class="btn btn-secondary" type="button">Unlock Account</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Automatic Response</h2>
+              </div>
+              <div class="toggle-list">
+                <label class="toggle-row">
+                  <input id="cfg-autolock" type="checkbox" checked>
+                  <span>Auto-lock accounts under brute-force / distributed attack</span>
+                </label>
+                <label class="toggle-row">
+                  <input id="cfg-autoblock" type="checkbox" checked>
+                  <span>Auto-block attacking IP addresses</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Detection Rules (SecurityConfig)</h2>
+              </div>
+              <div id="rules-grid" class="rules-grid"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Maintenance</h2>
+              </div>
+              <p class="muted-small">Clear all login events, alerts, timeline history, account locks, and IP blocklist entries.</p>
+              <button id="admin-reset-btn" class="btn btn-danger" type="button">Reset Everything</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
