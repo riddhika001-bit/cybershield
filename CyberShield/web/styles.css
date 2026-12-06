@@ -110,6 +110,10 @@ body {
 
 .pill-live { color: var(--ok); border-color: rgba(34, 197, 94, 0.35); }
 .pill-off { color: var(--danger); border-color: rgba(239, 68, 68, 0.4); }
+.pill-btn { color: var(--muted); cursor: pointer; }
+.pill-btn:hover { color: var(--text); border-color: #36496e; }
+.two-col-tight { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 720px) { .two-col-tight { grid-template-columns: 1fr; } }
 
 .dot {
   width: 8px;

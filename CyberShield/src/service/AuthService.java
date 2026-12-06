@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 
 /**
  * The heart of the app: login flow + automatic security response.
@@ -68,6 +69,7 @@ public class AuthService {
     private final List<TimelineEntry> timeline = new ArrayList<>();
     private final Map<String, Long> lastAlertAt = new HashMap<>();
     private final List<Runnable> listeners = new ArrayList<>();
+    private final List<Consumer<ThreatAlert>> alertListeners = new ArrayList<>();
 
     private int totalAttempts, totalSuccess, totalFailed, totalRejected;
 
@@ -194,6 +196,9 @@ public class AuthService {
                 a.getType().getLabel() + " on " + a.getSubject() + " (risk " + a.getRiskScore() + "/100)"));
         if (acted) {
             timeline.add(new TimelineEntry(a.getTimestamp(), TimelineEntry.Kind.ACTION, null, a.getAction()));
+        }
+        for (Consumer<ThreatAlert> listener : alertListeners) {
+            listener.accept(a);
         }
     }
 
@@ -337,6 +342,9 @@ public class AuthService {
 
     /** The GUI registers here to repaint whenever anything changes. */
     public void addChangeListener(Runnable r) { listeners.add(r); }
+
+    /** Registers a callback invoked whenever a non-suppressed ThreatAlert is added. */
+    public void addAlertListener(Consumer<ThreatAlert> listener) { alertListeners.add(listener); }
 
     private void fireChanged() {
         for (Runnable r : listeners) r.run();

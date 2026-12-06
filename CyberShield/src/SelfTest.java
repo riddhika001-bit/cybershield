@@ -2,12 +2,19 @@ import dsa.SlidingWindow;
 import model.LoginEvent;
 import model.LoginResult;
 import model.ThreatAlert;
+import model.ThreatLevel;
 import model.ThreatType;
 import service.AuthService;
+import service.TwilioNotifier;
 import simulation.AttackSimulator;
 import simulation.AttackSimulator.Scenario;
+import web.JsonUtil;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Plain-Java tests for the engine (no JUnit needed). Run: java -cp bin SelfTest
@@ -28,6 +35,8 @@ public class SelfTest {
         passwordGuessedIsFlagged();
         manualBlocklistRejectsEvenCorrectPassword();
         healthScoreDropsUnderAttack();
+        twilioNotifierFiltersAndFormatsAlerts();
+        jsonParserHandlesNestedTwilioPayload();
 
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
@@ -120,6 +129,47 @@ public class SelfTest {
         check("health drops during an attack (" + after + ")", after < 70);
         check("health recovers after the attack ends", auth.health(now + 300_000).score() > after);
         check("full assault raised all 5 threat types", allTypesRaised(auth));
+    }
+
+    static void twilioNotifierFiltersAndFormatsAlerts() {
+        List<String> sent = new ArrayList<>();
+        CountDownLatch latch = new CountDownLatch(1);
+        TwilioNotifier notifier = new TwilioNotifier((cfg, body) -> {
+            sent.add(body);
+            latch.countDown();
+            return "SM_MOCK_001";
+        });
+        notifier.configure("AC1234567890", "secret_tok", "whatsapp:+14155238886",
+                "whatsapp:+919876543210", true, ThreatLevel.HIGH);
+
+        AuthService auth = new AuthService();
+        auth.addAlertListener(notifier::notifyAsync);
+
+        // Low-level alert should be ignored when minLevel = HIGH
+        ThreatAlert low = new ThreatAlert(T0, ThreatType.SUSPICIOUS_SUCCESS, ThreatLevel.LOW,
+                "Account guest", 20, "low test", List.of());
+        notifier.notifyAsync(low);
+
+        // Brute force raises HIGH alert and triggers async send
+        for (int i = 0; i < 5; i++) auth.attemptLogin("admin", "bad" + i, "203.0.113.45", T0 + i * 1000L);
+        boolean delivered = false;
+        try {
+            delivered = latch.await(2, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        check("twilio sends HIGH+ alert asynchronously", delivered && sent.size() == 1);
+        check("twilio formats alert with subject and action",
+                !sent.isEmpty() && sent.get(0).contains("Account admin") && sent.get(0).contains("locked"));
+        TwilioNotifier.DeliveryRecord testRec = notifier.sendTestAlert();
+        check("twilio test alert succeeds via transport", "SENT".equals(testRec.status()) && "WhatsApp".equals(testRec.channel()));
+    }
+
+    static void jsonParserHandlesNestedTwilioPayload() {
+        String sample = "{\"sid\":\"SM999\",\"status\":\"queued\",\"num_segments\":\"1\","
+                + "\"subresource_uris\":{\"media\":\"/2010-04-01/Media.json\"},\"tags\":[\"a\",\"b\"]}";
+        Map<String, Object> parsed = JsonUtil.parseObject(sample);
+        check("json parser extracts sid alongside nested objects", "SM999".equals(JsonUtil.str(parsed, "sid")));
     }
 
     // ------------------------------------------------------------------

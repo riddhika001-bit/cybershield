@@ -47,7 +47,21 @@ Or `CyberShield\run.bat test` / `./CyberShield/run.sh test`.
 | **Threat Alerts** | Filter alerts by severity (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) and inspect *Why it was flagged*, *Automatic response*, and *Sliding-window evidence* |
 | **Attack Replay** | Play/pause chronological attack timeline (`0.5x`–`4x`) or scrub with the timeline slider |
 | **Manual Login** | Test valid/invalid logins from preset or custom IPv4 addresses with 1-click demo credential fill |
-| **Admin & Rules** | Manage the IPv4 blocklist, manually unlock accounts, toggle `autoLock` / `autoBlock`, view `SecurityConfig` rules, or reset system state |
+| **Admin & Rules** | Manage the IPv4 blocklist, manually unlock accounts, toggle `autoLock` / `autoBlock`, configure **Twilio SMS / WhatsApp alerts**, view `SecurityConfig` rules, or reset system state |
+
+---
+
+## Twilio SMS / WhatsApp Alert Integration
+
+CyberShield can automatically send real-time SMS or WhatsApp alerts via Twilio's REST API (using Java 21's built-in `HttpClient` with zero external libraries) whenever a `ThreatAlert` meets your configured severity threshold (`LOW`, `MEDIUM`, `HIGH`, or `CRITICAL`).
+
+1. Copy `.env.example` to `.env` (already gitignored) and fill in your Twilio credentials:
+   - `TWILIO_ACCOUNT_SID`
+   - `TWILIO_AUTH_TOKEN`
+   - `TWILIO_FROM_NUMBER` (e.g. `+14155550100` for SMS or `whatsapp:+14155238886` for WhatsApp Sandbox)
+   - `TWILIO_TO_NUMBER` (e.g. `+919876543210` or `whatsapp:+919876543210`)
+   - `TWILIO_MIN_LEVEL` (`HIGH` by default)
+2. Or configure credentials live in the **Admin & Rules -> Twilio SMS / WhatsApp Alerts** section of the localhost dashboard and click **Send Test Alert** to verify delivery.
 
 ---
 

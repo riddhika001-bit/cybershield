@@ -458,6 +458,62 @@
 
   // ---------- Admin & Demo Users ----------
   let adminInitialized = false;
+  let twilioFormInitialized = false;
+
+  function syncTwilioForm(tw) {
+    if (!tw) return;
+    $("twilio-sid").placeholder = tw.accountSidMasked
+      ? `${tw.accountSidMasked} (leave blank to keep)`
+      : "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+    $("twilio-token").placeholder = tw.hasAuthToken
+      ? "•••••••• (saved — leave blank to keep)"
+      : "Auth token";
+    $("twilio-from").value = tw.fromNumber || "";
+    $("twilio-to").value = tw.toNumber || "";
+    $("twilio-min-level").value = tw.minLevel || "HIGH";
+    $("twilio-enabled").checked = Boolean(tw.enabled);
+  }
+
+  function renderTwilio(tw) {
+    if (!tw) return;
+    if (!twilioFormInitialized) {
+      twilioFormInitialized = true;
+      syncTwilioForm(tw);
+    }
+
+    const badge = $("twilio-status-badge");
+    const pill = $("twilio-pill-btn");
+    if (tw.configured && tw.enabled) {
+      badge.textContent = `ENABLED (${tw.channel})`;
+      badge.className = "badge badge-ok";
+      pill.textContent = `Twilio: ${tw.channel} ON`;
+      pill.className = "pill pill-btn pill-live";
+    } else if (tw.configured) {
+      badge.textContent = "DISABLED";
+      badge.className = "badge badge-warn";
+      pill.textContent = "Twilio: PAUSED";
+      pill.className = "pill pill-btn";
+    } else {
+      badge.textContent = "NOT CONFIGURED";
+      badge.className = "badge badge-muted";
+      pill.textContent = "Twilio: OFF";
+      pill.className = "pill pill-btn";
+    }
+
+    $("twilio-channel-label").textContent = `Channel: ${tw.channel || "SMS"}`;
+    const histBody = $("twilio-history-tbody");
+    if (!tw.history || tw.history.length === 0) {
+      histBody.innerHTML = `<tr><td colspan="5" class="muted-small">No Twilio alerts dispatched yet.</td></tr>`;
+    } else {
+      histBody.innerHTML = tw.history.map(r => `<tr>
+        <td class="mono">${esc(r.time)}</td>
+        <td><span class="badge ${r.level === "TEST" ? "badge-info" : levelBadgeClass(r.level)}">${esc(r.level)}</span></td>
+        <td class="mono">${esc(r.to)}</td>
+        <td><span class="badge ${r.status === "SENT" ? "badge-ok" : "badge-danger"}">${esc(r.status)}</span></td>
+        <td class="mono">${esc(r.detail)}</td>
+      </tr>`).join("");
+    }
+  }
 
   function renderAdmin(s) {
     // Demo users table + unlock dropdown (populate once or when needed)
@@ -509,6 +565,8 @@
         <strong>${esc(v)}</strong>
       </div>
     `).join("");
+
+    renderTwilio(s.twilio);
   }
 
   // ---------- Event Wiring ----------
@@ -686,6 +744,50 @@
       $("sim-progress-fill").style.width = "0%";
       $("admin-feedback").textContent = "System reset complete.";
       await refreshState();
+    });
+
+    // Topbar Twilio pill jumps to Admin & Rules
+    $("twilio-pill-btn").addEventListener("click", () => {
+      document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === "admin"));
+      document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === "tab-admin"));
+    });
+
+    // Twilio config form
+    $("twilio-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const res = await apiPost("/api/admin/twilio/config", {
+          accountSid: $("twilio-sid").value.trim(),
+          authToken: $("twilio-token").value.trim(),
+          fromNumber: $("twilio-from").value.trim(),
+          toNumber: $("twilio-to").value.trim(),
+          minLevel: $("twilio-min-level").value,
+          enabled: $("twilio-enabled").checked
+        });
+        $("twilio-sid").value = "";
+        $("twilio-token").value = "";
+        twilioFormInitialized = false;
+        $("twilio-feedback").textContent = res.message;
+        showToast(res.message);
+        await refreshState();
+      } catch (err) {
+        $("twilio-feedback").textContent = err.message;
+      }
+    });
+
+    // Twilio test alert button
+    $("twilio-test-btn").addEventListener("click", async () => {
+      $("twilio-feedback").textContent = "Sending test alert via Twilio...";
+      try {
+        const res = await apiPost("/api/admin/twilio/test");
+        $("twilio-feedback").textContent = res.message;
+        showToast(res.message);
+        await refreshState();
+      } catch (err) {
+        $("twilio-feedback").textContent = err.message;
+        showToast(err.message);
+        await refreshState();
+      }
     });
   }
 

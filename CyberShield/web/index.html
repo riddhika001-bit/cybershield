@@ -26,6 +26,9 @@
         <span id="conn-pill" class="pill pill-live">
           <span class="dot"></span> LIVE
         </span>
+        <button id="twilio-pill-btn" class="pill pill-btn" type="button" title="Configure Twilio alerts">
+          Twilio: OFF
+        </button>
         <button id="quick-assault-btn" class="btn btn-primary" type="button">
           Simulate Full Assault
         </button>
@@ -452,6 +455,82 @@
               </div>
               <p class="muted-small">Clear all login events, alerts, timeline history, account locks, and IP blocklist entries.</p>
               <button id="admin-reset-btn" class="btn btn-danger" type="button">Reset Everything</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Twilio SMS / WhatsApp Alerts</h2>
+              <span id="twilio-status-badge" class="badge badge-muted">NOT CONFIGURED</span>
+            </div>
+            <p class="muted-small" style="margin-top:0;">
+              Automatically sends real-time SMS or WhatsApp alerts via Twilio whenever a threat &ge; minimum level is detected.
+              Pre-load via <code>TWILIO_*</code> environment variables or <code>.env</code>, or configure here.
+            </p>
+            <form id="twilio-form" class="stack-form">
+              <div class="two-col-tight">
+                <div class="field">
+                  <label for="twilio-sid">Account SID</label>
+                  <input id="twilio-sid" type="text" placeholder="ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off">
+                </div>
+                <div class="field">
+                  <label for="twilio-token">Auth Token</label>
+                  <input id="twilio-token" type="password" placeholder="Auth token (kept secret)" autocomplete="off">
+                </div>
+              </div>
+              <div class="two-col-tight">
+                <div class="field">
+                  <label for="twilio-from">From Number (SMS or whatsapp:+...)</label>
+                  <input id="twilio-from" type="text" placeholder="+14155550100 or whatsapp:+14155238886">
+                </div>
+                <div class="field">
+                  <label for="twilio-to">To Number (SMS or whatsapp:+...)</label>
+                  <input id="twilio-to" type="text" placeholder="+919876543210 or whatsapp:+919876543210">
+                </div>
+              </div>
+              <div class="two-col-tight" style="align-items:center;">
+                <div class="field">
+                  <label for="twilio-min-level">Minimum Alert Level</label>
+                  <select id="twilio-min-level">
+                    <option value="LOW">LOW (all alerts)</option>
+                    <option value="MEDIUM">MEDIUM+</option>
+                    <option value="HIGH" selected>HIGH+</option>
+                    <option value="CRITICAL">CRITICAL only</option>
+                  </select>
+                </div>
+                <label class="toggle-row" style="margin-top:16px;">
+                  <input id="twilio-enabled" type="checkbox">
+                  <span>Enable automatic Twilio alerts</span>
+                </label>
+              </div>
+              <div class="btn-group">
+                <button class="btn btn-primary" type="submit">Save Twilio Settings</button>
+                <button id="twilio-test-btn" class="btn btn-secondary" type="button">Send Test Alert</button>
+              </div>
+            </form>
+            <div id="twilio-feedback" class="feedback-line"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Recent Twilio Deliveries</h2>
+              <span class="muted-small" id="twilio-channel-label">Channel: SMS</span>
+            </div>
+            <div class="table-wrap table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Level</th>
+                    <th>To</th>
+                    <th>Status</th>
+                    <th>Details / SID</th>
+                  </tr>
+                </thead>
+                <tbody id="twilio-history-tbody"></tbody>
+              </table>
             </div>
           </div>
         </div>

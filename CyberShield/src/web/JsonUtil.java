@@ -52,34 +52,11 @@ public final class JsonUtil {
      * Parses a flat JSON object into a string-keyed map (supports string, boolean, number, null values).
      */
     public static Map<String, Object> parseObject(String json) {
-        Map<String, Object> map = new LinkedHashMap<>();
-        if (json == null) return map;
+        if (json == null) return new LinkedHashMap<>();
         Parser p = new Parser(json);
         p.skipWs();
-        if (!p.peek('{')) return map;
-        p.next();
-        p.skipWs();
-        if (p.peek('}')) return map;
-
-        while (p.hasMore()) {
-            p.skipWs();
-            String key = p.readString();
-            p.skipWs();
-            p.expect(':');
-            p.skipWs();
-            Object val = p.readValue();
-            map.put(key, val);
-            p.skipWs();
-            if (p.peek(',')) {
-                p.next();
-            } else if (p.peek('}')) {
-                p.next();
-                break;
-            } else {
-                throw new IllegalArgumentException("Malformed JSON object near index " + p.pos);
-            }
-        }
-        return map;
+        if (!p.peek('{')) return new LinkedHashMap<>();
+        return p.readObject();
     }
 
     public static String str(Map<String, Object> map, String key) {
@@ -119,11 +96,59 @@ public final class JsonUtil {
             if (!hasMore()) throw new IllegalArgumentException("Unexpected end of JSON");
             char c = s.charAt(pos);
             if (c == '"') return readString();
+            if (c == '{') return readObject();
+            if (c == '[') return readArray();
             if (c == 't' && s.startsWith("true", pos)) { pos += 4; return Boolean.TRUE; }
             if (c == 'f' && s.startsWith("false", pos)) { pos += 5; return Boolean.FALSE; }
             if (c == 'n' && s.startsWith("null", pos)) { pos += 4; return null; }
             if (c == '-' || Character.isDigit(c)) return readNumber();
             throw new IllegalArgumentException("Unsupported JSON value at index " + pos);
+        }
+
+        Map<String, Object> readObject() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            expect('{');
+            skipWs();
+            if (peek('}')) { next(); return map; }
+            while (hasMore()) {
+                skipWs();
+                String key = readString();
+                skipWs();
+                expect(':');
+                skipWs();
+                map.put(key, readValue());
+                skipWs();
+                if (peek(',')) {
+                    next();
+                } else if (peek('}')) {
+                    next();
+                    break;
+                } else {
+                    throw new IllegalArgumentException("Malformed JSON object near index " + pos);
+                }
+            }
+            return map;
+        }
+
+        List<Object> readArray() {
+            List<Object> list = new java.util.ArrayList<>();
+            expect('[');
+            skipWs();
+            if (peek(']')) { next(); return list; }
+            while (hasMore()) {
+                skipWs();
+                list.add(readValue());
+                skipWs();
+                if (peek(',')) {
+                    next();
+                } else if (peek(']')) {
+                    next();
+                    break;
+                } else {
+                    throw new IllegalArgumentException("Malformed JSON array near index " + pos);
+                }
+            }
+            return list;
         }
 
         Number readNumber() {

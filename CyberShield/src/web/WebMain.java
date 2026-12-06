@@ -5,10 +5,12 @@ import com.sun.net.httpserver.HttpServer;
 import model.LoginEvent;
 import model.LoginResult;
 import model.ThreatAlert;
+import model.ThreatLevel;
 import model.TimelineEntry;
 import service.AuthService;
 import service.BlocklistService;
 import service.SecurityConfig;
+import service.TwilioNotifier;
 import simulation.AttackSimulator;
 import simulation.AttackSimulator.Attempt;
 import simulation.AttackSimulator.Scenario;
@@ -44,10 +46,12 @@ public class WebMain {
 
     private final AuthService auth = new AuthService();
     private final AttackSimulator simulator = new AttackSimulator();
+    private final TwilioNotifier twilio = TwilioNotifier.fromEnvironment();
     private final Path webRoot;
 
     public WebMain(Path webRoot) {
         this.webRoot = webRoot;
+        this.auth.addAlertListener(twilio::notifyAsync);
     }
 
     public static void main(String[] args) throws IOException {
@@ -75,6 +79,8 @@ public class WebMain {
         server.createContext("/api/admin/block", this::handleBlockIp);
         server.createContext("/api/admin/unblock", this::handleUnblockIp);
         server.createContext("/api/admin/config", this::handleConfig);
+        server.createContext("/api/admin/twilio/config", this::handleTwilioConfig);
+        server.createContext("/api/admin/twilio/test", this::handleTwilioTest);
         server.createContext("/api/admin/reset", this::handleReset);
         server.createContext("/", this::handleStatic);
 
@@ -247,6 +253,55 @@ public class WebMain {
         if (!requireMethod(ex, "POST")) return;
         auth.reset();
         sendJson(ex, 200, "{\"ok\":true,\"message\":\"System reset complete.\"}");
+    }
+
+    private void handleTwilioConfig(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String sid = JsonUtil.str(body, "accountSid");
+        String token = JsonUtil.str(body, "authToken");
+        String from = JsonUtil.str(body, "fromNumber");
+        String to = JsonUtil.str(body, "toNumber");
+        Boolean enabled = JsonUtil.bool(body, "enabled");
+        String minLevelRaw = JsonUtil.str(body, "minLevel").trim().toUpperCase();
+
+        TwilioNotifier.Snapshot prev = twilio.snapshot();
+        ThreatLevel minLevel = prev.minLevel();
+        if (!minLevelRaw.isEmpty()) {
+            try {
+                minLevel = ThreatLevel.valueOf(minLevelRaw);
+            } catch (IllegalArgumentException e) {
+                sendJson(ex, 400, errorJson("Invalid ThreatLevel: " + minLevelRaw));
+                return;
+            }
+        }
+
+        twilio.configure(
+                sid,
+                token,
+                body.containsKey("fromNumber") ? from : prev.fromNumber(),
+                body.containsKey("toNumber") ? to : prev.toNumber(),
+                enabled != null ? enabled : prev.enabled(),
+                minLevel
+        );
+        TwilioNotifier.Snapshot updated = twilio.snapshot();
+        String msg = updated.isConfigured()
+                ? "Twilio settings saved (" + updated.channel() + ", " + (updated.enabled() ? "enabled" : "disabled") + ")."
+                : "Twilio settings saved (incomplete credentials — fill SID, Token, From, and To to send alerts).";
+        sendJson(ex, 200, "{\"ok\":true,\"message\":" + JsonUtil.escape(msg) + "}");
+    }
+
+    private void handleTwilioTest(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        TwilioNotifier.DeliveryRecord rec = twilio.sendTestAlert();
+        boolean ok = "SENT".equals(rec.status());
+        String msg = ok
+                ? "Test " + rec.channel() + " alert sent (" + rec.detail() + ")."
+                : "Twilio test failed: " + rec.detail();
+        sendJson(ex, ok ? 200 : 400,
+                "{\"ok\":" + ok + ",\"message\":" + JsonUtil.escape(msg) + ",\"record\":" + deliveryRecordJson(rec) + "}");
     }
 
     // =====================================================================
@@ -422,11 +477,43 @@ public class WebMain {
                   .append("\"password\":").append(JsonUtil.escape(u.getValue()))
                   .append('}');
             }
-            sb.append(']');
+            sb.append("],");
+
+            // twilio status & delivery log (never exposes authToken)
+            TwilioNotifier.Snapshot tw = twilio.snapshot();
+            List<TwilioNotifier.DeliveryRecord> twHistory = twilio.getHistory();
+            sb.append("\"twilio\":{")
+              .append("\"configured\":").append(tw.isConfigured()).append(',')
+              .append("\"enabled\":").append(tw.enabled()).append(',')
+              .append("\"accountSidMasked\":").append(JsonUtil.escape(twilio.maskedAccountSid())).append(',')
+              .append("\"hasAuthToken\":").append(tw.authToken() != null && !tw.authToken().isBlank()).append(',')
+              .append("\"fromNumber\":").append(JsonUtil.escape(tw.fromNumber())).append(',')
+              .append("\"toNumber\":").append(JsonUtil.escape(tw.toNumber())).append(',')
+              .append("\"minLevel\":").append(JsonUtil.escape(tw.minLevel().name())).append(',')
+              .append("\"channel\":").append(JsonUtil.escape(tw.channel())).append(',')
+              .append("\"history\":[");
+            for (int i = 0; i < twHistory.size(); i++) {
+                if (i > 0) sb.append(',');
+                sb.append(deliveryRecordJson(twHistory.get(i)));
+            }
+            sb.append("]}");
 
             sb.append('}');
             return sb.toString();
         }
+    }
+
+    private String deliveryRecordJson(TwilioNotifier.DeliveryRecord r) {
+        return "{"
+                + "\"timestamp\":" + r.timestamp() + ","
+                + "\"time\":" + JsonUtil.escape(r.time()) + ","
+                + "\"level\":" + JsonUtil.escape(r.level()) + ","
+                + "\"subject\":" + JsonUtil.escape(r.subject()) + ","
+                + "\"to\":" + JsonUtil.escape(r.to()) + ","
+                + "\"channel\":" + JsonUtil.escape(r.channel()) + ","
+                + "\"status\":" + JsonUtil.escape(r.status()) + ","
+                + "\"detail\":" + JsonUtil.escape(r.detail())
+                + "}";
     }
 
     private String loginResultJson(LoginResult r) {

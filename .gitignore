@@ -1,0 +1,6 @@
+.env
+.env.local
+CyberShield/.env
+CyberShield/.env.local
+CyberShield/bin/
+CyberShield/sources.txt
