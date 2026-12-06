@@ -12,6 +12,7 @@
   let pollTimerId = null;
   let currentUser = null;
   let authMode = "login";
+  let selectedSiteId = null;
 
   // App-level attack simulation state so switching tabs keeps running smoothly
   const sim = {
@@ -229,9 +230,146 @@
       </tr>`).join("");
     }
 
+    renderWebsites(s.sites || []);
+    if (!currentUser || currentUser.role !== "ADMIN") return;
+
+    renderAdminSitesOverview(s.sites || []);
     renderAlerts(s.alerts);
     renderAdmin(s);
     syncReplayFromState(s.timeline);
+  }
+
+  // ---------- Monitored Websites (User + Admin) ----------
+  function renderAdminSitesOverview(sites) {
+    $("admin-sites-summary").textContent = `${sites.length} website${sites.length === 1 ? "" : "s"} monitored`;
+    const tbody = $("admin-sites-tbody");
+    if (!sites.length) {
+      tbody.innerHTML = `<tr><td colspan="8" class="muted-small">No user websites added yet.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = sites.map(site => {
+      const statusBadge = site.reachability === "ONLINE"
+        ? "badge-ok"
+        : site.reachability === "UNREACHABLE" ? "badge-danger" : "badge-muted";
+      const threatCount = (site.threatFeed || []).length;
+      return `<tr>
+        <td class="mono">${esc(site.ownerUsername)}</td>
+        <td><strong>${esc(site.name)}</strong></td>
+        <td class="mono">${esc(site.url)}</td>
+        <td><span class="badge ${statusBadge}">${esc(site.reachability)}</span></td>
+        <td class="mono" style="color:${scoreColor(site.healthScore)}"><strong>${site.healthScore}/100</strong></td>
+        <td><span class="badge ${site.stats.alerts > 0 ? "badge-danger" : "badge-muted"}">${threatCount} (${site.stats.alerts} login)</span></td>
+        <td class="mono">${esc(site.lastCheckedTime)}</td>
+        <td><button class="btn btn-sm btn-secondary" type="button" data-admin-inspect-site="${esc(site.siteId)}">Inspect</button></td>
+      </tr>`;
+    }).join("");
+  }
+
+  function renderWebsites(sites) {
+    $("sites-count-badge").textContent = String(sites.length);
+    const isAdmin = currentUser && currentUser.role === "ADMIN";
+    document.querySelectorAll(".site-owner-col").forEach(el => el.classList.toggle("hidden", !isAdmin));
+
+    const tbody = $("sites-tbody");
+    if (!sites.length) {
+      tbody.innerHTML = `<tr><td colspan="${isAdmin ? 8 : 7}" class="muted-small">No websites added yet. Enter a website URL above to start detecting threats!</td></tr>`;
+      selectedSiteId = null;
+      $("site-inspector").classList.add("hidden");
+      return;
+    }
+
+    if (!selectedSiteId || !sites.some(x => x.siteId === selectedSiteId)) {
+      selectedSiteId = sites[0].siteId;
+    }
+
+    tbody.innerHTML = sites.map(site => {
+      const statusBadge = site.reachability === "ONLINE"
+        ? "badge-ok"
+        : site.reachability === "UNREACHABLE" ? "badge-danger" : "badge-muted";
+      const selectedCls = site.siteId === selectedSiteId ? "selected" : "";
+      const ownerCell = isAdmin ? `<td class="mono">${esc(site.ownerUsername)}</td>` : "";
+      return `<tr class="clickable-row ${selectedCls}" data-site-select="${esc(site.siteId)}">
+        ${ownerCell}
+        <td><strong>${esc(site.name)}</strong></td>
+        <td class="mono">${esc(site.url)}</td>
+        <td><span class="badge ${statusBadge}">${esc(site.reachability)}${site.httpStatus ? " (" + site.httpStatus + ")" : ""}</span></td>
+        <td class="mono" style="color:${scoreColor(site.healthScore)}"><strong>${site.healthScore}/100</strong></td>
+        <td><span class="badge ${site.monitoringEnabled ? "badge-ok" : "badge-muted"}">${site.monitoringEnabled ? "ON (60s)" : "PAUSED"}</span></td>
+        <td>${(site.threatFeed || []).length}</td>
+        <td class="btn-group">
+          <button class="btn btn-sm btn-secondary" type="button" data-site-scan="${esc(site.siteId)}">Scan Now</button>
+          <button class="btn btn-sm btn-ghost" type="button" data-site-toggle="${esc(site.siteId)}" data-next-enabled="${!site.monitoringEnabled}">
+            ${site.monitoringEnabled ? "Pause" : "Resume"}
+          </button>
+          <button class="btn btn-sm btn-danger" type="button" data-site-delete="${esc(site.siteId)}">Remove</button>
+        </td>
+      </tr>`;
+    }).join("");
+
+    const activeSite = sites.find(x => x.siteId === selectedSiteId);
+    if (activeSite) renderSiteInspector(activeSite);
+  }
+
+  function renderSiteInspector(site) {
+    $("site-inspector").classList.remove("hidden");
+    $("insp-site-title").textContent = `${site.name} — Threat Monitor`;
+    const badge = $("insp-site-status");
+    badge.textContent = site.reachability;
+    badge.className = "badge " + (site.reachability === "ONLINE" ? "badge-ok" : site.reachability === "UNREACHABLE" ? "badge-danger" : "badge-muted");
+
+    $("insp-site-meta").textContent =
+      `URL: ${site.url}  •  Owner: ${site.ownerUsername}  •  Last Scan: ${site.lastCheckedTime}`
+      + (site.latencyMs ? ` (${site.latencyMs} ms)` : "");
+    $("insp-health").textContent = `${site.healthScore}/100`;
+    $("insp-health").style.color = scoreColor(site.healthScore);
+    $("insp-scan-score").textContent = `${site.scanScore}/100`;
+    $("insp-alerts-count").textContent = String(site.stats.alerts);
+
+    const findingsEl = $("insp-scan-findings");
+    if (!site.scanFindings || !site.scanFindings.length) {
+      findingsEl.innerHTML = `<li class="text-ok">All scanned security posture checks passed (HTTPS &amp; core headers present).</li>`;
+    } else {
+      findingsEl.innerHTML = site.scanFindings.map(f =>
+        `<li><span class="badge ${levelBadgeClass(f.severity)}">${esc(f.severity)}</span> <strong>${esc(f.title)}</strong> — ${esc(f.detail)}</li>`
+      ).join("");
+    }
+
+    const origin = window.location.origin;
+    $("insp-webhook-code").textContent =
+`POST ${origin}/api/sites/ingest
+Content-Type: application/json
+
+{
+  "siteId": "${site.siteId}",
+  "ingestKey": "${site.ingestKey}",
+  "username": "user@example.com",
+  "ip": "203.0.113.45",
+  "success": false
+}`;
+
+    const threatsBody = $("insp-threats-tbody");
+    if (!site.threatFeed || !site.threatFeed.length) {
+      threatsBody.innerHTML = `<tr><td colspan="4" class="muted-small">No threats detected yet. Continuous monitoring is active.</td></tr>`;
+    } else {
+      threatsBody.innerHTML = site.threatFeed.map(t => `<tr>
+        <td class="mono">${esc(t.time)}</td>
+        <td><span class="badge badge-info">${esc(t.source)}</span></td>
+        <td><span class="badge ${levelBadgeClass(t.severity)}">${esc(t.severity)}</span></td>
+        <td><strong>${esc(t.title)}</strong><div class="muted-small">${esc(t.detail)}</div></td>
+      </tr>`).join("");
+    }
+
+    const evBody = $("insp-events-tbody");
+    if (!site.events || !site.events.length) {
+      evBody.innerHTML = `<tr><td colspan="4" class="muted-small">No login events recorded for this website yet.</td></tr>`;
+    } else {
+      evBody.innerHTML = site.events.map(e => `<tr>
+        <td class="mono">${esc(e.time)}</td>
+        <td class="mono">${esc(e.username)}</td>
+        <td class="mono">${esc(e.ip)}</td>
+        <td><span class="badge ${outcomeBadgeClass(e.outcome)}">${esc(e.outcome)}</span></td>
+      </tr>`).join("");
+    }
   }
 
   // ---------- Alerts ----------
@@ -627,6 +765,48 @@
           await refreshState();
           return;
         }
+
+        const adminInspect = e.target.closest("[data-admin-inspect-site]");
+        if (adminInspect) {
+          selectedSiteId = adminInspect.dataset.adminInspectSite;
+          activateTab("websites");
+          if (latestState) renderWebsites(latestState.sites || []);
+          return;
+        }
+
+        const scanBtn = e.target.closest("[data-site-scan]");
+        if (scanBtn) {
+          showToast("Scanning website...");
+          const res = await apiPost("/api/sites/scan", { siteId: scanBtn.dataset.siteScan });
+          showToast(res.message);
+          await refreshState();
+          return;
+        }
+
+        const toggleBtn = e.target.closest("[data-site-toggle]");
+        if (toggleBtn) {
+          const enabled = toggleBtn.dataset.nextEnabled === "true";
+          const res = await apiPost("/api/sites/toggle", { siteId: toggleBtn.dataset.siteToggle, enabled });
+          showToast(res.message);
+          await refreshState();
+          return;
+        }
+
+        const delBtn = e.target.closest("[data-site-delete]");
+        if (delBtn) {
+          if (!confirm("Remove this website from monitoring?")) return;
+          const res = await apiPost("/api/sites/delete", { siteId: delBtn.dataset.siteDelete });
+          showToast(res.message);
+          await refreshState();
+          return;
+        }
+
+        const siteRow = e.target.closest("[data-site-select]");
+        if (siteRow && latestState) {
+          selectedSiteId = siteRow.dataset.siteSelect;
+          renderWebsites(latestState.sites || []);
+          return;
+        }
       } catch (err) {
         showToast(err.message);
         return;
@@ -644,6 +824,42 @@
         $("login-user").value = fillBtn.dataset.fillUser;
         $("login-pass").value = fillBtn.dataset.fillPass;
         showToast(`Filled credentials for '${fillBtn.dataset.fillUser}'`);
+      }
+    });
+
+    // Add website form
+    $("add-site-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      $("site-form-feedback").textContent = "Adding & scanning website...";
+      try {
+        const res = await apiPost("/api/sites/add", {
+          name: $("site-name-input").value.trim(),
+          url: $("site-url-input").value.trim()
+        });
+        $("site-name-input").value = "";
+        $("site-url-input").value = "";
+        if (res.site) selectedSiteId = res.site.siteId;
+        $("site-form-feedback").textContent = res.message;
+        showToast(res.message);
+        await refreshState();
+      } catch (err) {
+        $("site-form-feedback").textContent = err.message;
+        showToast(err.message);
+      }
+    });
+
+    // Test attack on selected website
+    $("site-sim-btn").addEventListener("click", async () => {
+      if (!selectedSiteId) return;
+      try {
+        const res = await apiPost("/api/sites/simulate", {
+          siteId: selectedSiteId,
+          scenario: $("site-sim-scenario").value
+        });
+        showToast(res.message);
+        await refreshState();
+      } catch (err) {
+        showToast(err.message);
       }
     });
 
@@ -850,10 +1066,29 @@
     el.classList.remove("hidden");
   }
 
+  function activateTab(tabName) {
+    document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === tabName));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === "tab-" + tabName));
+  }
+
   function applyRoleUi(user) {
     currentUser = user;
     $("user-pill").textContent = `${user.username} · ${user.role}`;
     const isAdmin = user.role === "ADMIN";
+
+    document.querySelectorAll("[data-admin-only='true']").forEach(el => {
+      el.classList.toggle("hidden", !isAdmin);
+    });
+    $("websites-tab-label").textContent = isAdmin ? "All User Websites" : "My Websites";
+    $("sites-portal-title").textContent = isAdmin
+      ? "Monitored Websites Across All Users"
+      : "Add Your Website for Threat Detection";
+    $("sites-list-title").textContent = isAdmin
+      ? "All Users' Monitored Websites"
+      : "Your Monitored Websites";
+
+    activateTab(isAdmin ? "dashboard" : "websites");
+
     $("quick-reset-btn").disabled = !isAdmin;
     $("quick-reset-btn").title = isAdmin ? "Reset system" : "Admin role required";
     $("analyst-readonly-banner").classList.toggle("hidden", isAdmin);
@@ -887,9 +1122,9 @@
     $("auth-error").classList.add("hidden");
     try {
       scenarios = await apiGet("/api/scenarios");
-      $("sim-scenario").innerHTML = scenarios
-        .map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`)
-        .join("");
+      const opts = scenarios.map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join("");
+      $("sim-scenario").innerHTML = opts;
+      $("site-sim-scenario").innerHTML = opts;
     } catch {
       showToast("Failed to load attack scenarios.");
     }

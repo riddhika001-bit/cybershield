@@ -6,12 +6,12 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * Manages authentication, salted password hashes, role-based access control (ADMIN / ANALYST),
+ * Manages authentication, salted password hashes, role-based access control (ADMIN / USER),
  * brute-force lockout, and HTTP session tokens for the CyberShield web dashboard.
  */
 public class DashboardAuthService {
 
-    public enum Role { ADMIN, ANALYST }
+    public enum Role { ADMIN, USER }
 
     public record DashboardUser(String username, Role role) {}
     public record Session(String token, String username, Role role, long expiresAt) {}
@@ -50,9 +50,9 @@ public class DashboardAuthService {
         }
         seed("admin", Role.ADMIN, AuthService.DEMO_USERS.get("admin"));
         seed("riddhika", Role.ADMIN, AuthService.DEMO_USERS.get("riddhika"));
-        seed("vivek", Role.ANALYST, AuthService.DEMO_USERS.get("vivek"));
-        seed("guest", Role.ANALYST, AuthService.DEMO_USERS.get("guest"));
-        seed("john", Role.ANALYST, AuthService.DEMO_USERS.get("john"));
+        seed("vivek", Role.USER, AuthService.DEMO_USERS.get("vivek"));
+        seed("guest", Role.USER, AuthService.DEMO_USERS.get("guest"));
+        seed("john", Role.USER, AuthService.DEMO_USERS.get("john"));
     }
 
     private void seed(String username, Role role, String password) {
@@ -71,10 +71,10 @@ public class DashboardAuthService {
         if (accounts.containsKey(username)) {
             return new RegisterOutcome(false, "Username '" + username + "' is already registered.", null);
         }
-        AccountRecord rec = new AccountRecord(username, Role.ANALYST, password);
+        AccountRecord rec = new AccountRecord(username, Role.USER, password);
         accounts.put(username, rec);
-        return new RegisterOutcome(true, "Account '" + username + "' registered as ANALYST.",
-                new DashboardUser(username, Role.ANALYST));
+        return new RegisterOutcome(true, "Account '" + username + "' registered as USER.",
+                new DashboardUser(username, Role.USER));
     }
 
     public synchronized LoginOutcome login(String rawUsername, String password, long now) {

@@ -31,11 +31,11 @@ npm test          # Run SelfTest (24 tests)
 ## Demo accounts
 | user | password |
 |---|---|
-| admin | Adm!n#2026 |
-| riddhika | Rid@Cs2026 |
-| vivek | Viv#Pass99 |
-| guest | Guest@123 |
-| john | John$4567 |
+| admin | admin123 |
+| riddhika | riddhika123 |
+| vivek | vivek123 |
+| guest | guest123 |
+| john | john123 |
 
 ## What to click (2-minute demo)
 1. **Attack Simulation** tab -> pick *Full assault* -> **Start attack**. Watch accounts lock and IPs get blocked.

@@ -43,11 +43,11 @@
       <div class="auth-demo-box">
         <div class="muted-small" style="margin-bottom:6px;">Quick demo sign-in (salted SHA-256 + RBAC):</div>
         <div class="btn-group">
-          <button class="btn btn-sm btn-secondary" type="button" data-demo-auth="admin" data-demo-pass="Adm!n#2026">
+          <button class="btn btn-sm btn-secondary" type="button" data-demo-auth="admin" data-demo-pass="admin123">
             Fill Admin (admin)
           </button>
-          <button class="btn btn-sm btn-secondary" type="button" data-demo-auth="vivek" data-demo-pass="Viv#Pass99">
-            Fill Analyst (vivek)
+          <button class="btn btn-sm btn-secondary" type="button" data-demo-auth="guest" data-demo-pass="guest123">
+            Fill User (guest)
           </button>
         </div>
       </div>
@@ -74,13 +74,13 @@
           <span class="dot"></span> LIVE
         </span>
         <span id="user-pill" class="pill pill-user">user</span>
-        <button id="twilio-pill-btn" class="pill pill-btn" type="button" title="Configure Twilio alerts">
+        <button id="twilio-pill-btn" class="pill pill-btn" data-admin-only="true" type="button" title="Configure Twilio alerts">
           Twilio: OFF
         </button>
-        <button id="quick-assault-btn" class="btn btn-primary" type="button">
+        <button id="quick-assault-btn" class="btn btn-primary" data-admin-only="true" type="button">
           Simulate Full Assault
         </button>
-        <button id="quick-reset-btn" class="btn btn-ghost" type="button">
+        <button id="quick-reset-btn" class="btn btn-ghost" data-admin-only="true" type="button">
           Reset
         </button>
         <button id="logout-btn" class="btn btn-ghost" type="button">
@@ -90,22 +90,25 @@
     </header>
 
     <nav class="tabs" role="tablist" aria-label="Dashboard sections">
-      <button class="tab active" data-tab="dashboard" type="button">
+      <button class="tab active" data-tab="dashboard" data-admin-only="true" type="button">
         Dashboard
       </button>
-      <button class="tab" data-tab="simulation" type="button">
+      <button id="websites-tab-btn" class="tab" data-tab="websites" type="button">
+        <span id="websites-tab-label">My Websites</span> <span id="sites-count-badge" class="tab-badge">0</span>
+      </button>
+      <button class="tab" data-tab="simulation" data-admin-only="true" type="button">
         Attack Simulation <span id="sim-running-badge" class="tab-badge hidden">RUN</span>
       </button>
-      <button class="tab" data-tab="alerts" type="button">
+      <button class="tab" data-tab="alerts" data-admin-only="true" type="button">
         Threat Alerts <span id="alerts-count-badge" class="tab-badge">0</span>
       </button>
-      <button class="tab" data-tab="replay" type="button">
+      <button class="tab" data-tab="replay" data-admin-only="true" type="button">
         Attack Replay
       </button>
-      <button class="tab" data-tab="login" type="button">
+      <button class="tab" data-tab="login" data-admin-only="true" type="button">
         Manual Login
       </button>
-      <button class="tab" data-tab="admin" type="button">
+      <button class="tab" data-tab="admin" data-admin-only="true" type="button">
         Admin &amp; Rules
       </button>
     </nav>
@@ -245,6 +248,164 @@
               </thead>
               <tbody id="events-tbody"></tbody>
             </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>All Monitored User Websites</h2>
+            <span class="muted-small" id="admin-sites-summary">0 websites monitored</span>
+          </div>
+          <div class="table-wrap table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Owner</th>
+                  <th>Website</th>
+                  <th>URL</th>
+                  <th>Status</th>
+                  <th>Health</th>
+                  <th>Threats</th>
+                  <th>Last Scan</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="admin-sites-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB: MONITORED WEBSITES (USER + ADMIN) ==================== -->
+      <section id="tab-websites" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2 id="sites-portal-title">Add Your Website for Threat Detection</h2>
+            <span class="muted-small">Instant security scan + 60s continuous monitoring + live login webhook</span>
+          </div>
+          <form id="add-site-form" class="inline-form">
+            <input id="site-name-input" type="text" placeholder="Website name (optional, e.g. My Store)">
+            <input id="site-url-input" type="text" placeholder="https://your-website.com or http://localhost:3000" required style="flex:2;min-width:240px;">
+            <button class="btn btn-primary" type="submit">Add &amp; Monitor Website</button>
+          </form>
+          <div id="site-form-feedback" class="feedback-line"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 id="sites-list-title">Your Monitored Websites</h2>
+            <span class="muted-small" id="sites-list-subtitle">Click a website to inspect threats and live activity</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th class="site-owner-col">Owner</th>
+                  <th>Website</th>
+                  <th>URL</th>
+                  <th>Status</th>
+                  <th>Health</th>
+                  <th>Auto-Scan</th>
+                  <th>Threats</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="sites-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="site-inspector" class="stack-col hidden">
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header">
+                <h2 id="insp-site-title">Website Inspector</h2>
+                <span id="insp-site-status" class="badge badge-ok">ONLINE</span>
+              </div>
+              <div id="insp-site-meta" class="muted-small" style="margin-bottom:12px;"></div>
+              <div class="kpi-grid">
+                <div class="kpi-item">
+                  <span class="kpi-label">Site Health</span>
+                  <strong id="insp-health" class="kpi-val">100</strong>
+                </div>
+                <div class="kpi-item">
+                  <span class="kpi-label">Scan Score</span>
+                  <strong id="insp-scan-score" class="kpi-val">100</strong>
+                </div>
+                <div class="kpi-item">
+                  <span class="kpi-label">Login Alerts</span>
+                  <strong id="insp-alerts-count" class="kpi-val text-danger">0</strong>
+                </div>
+              </div>
+
+              <div class="detail-section">
+                <h3>Security Posture &amp; Header Findings</h3>
+                <ul id="insp-scan-findings" class="breakdown-list"></ul>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Ongoing &amp; Future Threat Protection</h2>
+                <span class="muted-small">Test attacks or connect live site</span>
+              </div>
+              <div class="detail-section" style="margin-top:0;">
+                <h3>Test Threat Detection on This Website</h3>
+                <div class="inline-form">
+                  <select id="site-sim-scenario" style="flex:1;"></select>
+                  <button id="site-sim-btn" class="btn btn-danger" type="button">Simulate Attack</button>
+                </div>
+              </div>
+
+              <div class="detail-section">
+                <h3>Connect Your Live Website (Future Login Monitoring)</h3>
+                <p class="muted-small" style="margin:4px 0 8px;">
+                  Send future login events from your website backend to this endpoint so CyberShield detects brute-force, credential stuffing, and distributed attacks in real time:
+                </p>
+                <pre id="insp-webhook-code" class="code-box"></pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header">
+                <h2>Detected Threats &amp; Scan Alerts</h2>
+                <span class="muted-small">Newest first</span>
+              </div>
+              <div class="table-wrap table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Source</th>
+                      <th>Level</th>
+                      <th>Threat / Finding</th>
+                    </tr>
+                  </thead>
+                  <tbody id="insp-threats-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Live Website Login Events &amp; Blocked IPs</h2>
+              </div>
+              <div class="table-wrap table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Username</th>
+                      <th>IP</th>
+                      <th>Outcome</th>
+                    </tr>
+                  </thead>
+                  <tbody id="insp-events-tbody"></tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </div>
       </section>

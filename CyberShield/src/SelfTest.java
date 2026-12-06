@@ -9,6 +9,7 @@ import service.AuthService;
 import service.DashboardAuthService;
 import service.PasswordUtil;
 import service.TwilioNotifier;
+import service.WebsiteMonitorService;
 import simulation.AttackSimulator;
 import simulation.AttackSimulator.Scenario;
 import web.JsonUtil;
@@ -42,6 +43,7 @@ public class SelfTest {
         jsonParserHandlesNestedTwilioPayload();
         saltedPasswordHashingWorks();
         dashboardAuthSessionAndRbac();
+        websiteMonitorIsolationScanAndIngest();
 
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
@@ -64,9 +66,9 @@ public class SelfTest {
         AuthService auth = new AuthService();
         for (int i = 0; i < 5; i++) auth.attemptLogin("admin", "wrong" + i, "203.0.113.45", T0 + i * 1000L);
         check("BRUTE_FORCE alert after 5 failures", hasAlert(auth, ThreatType.BRUTE_FORCE));
-        LoginResult r = auth.attemptLogin("admin", "Adm!n#2026", "10.0.0.5", T0 + 6000);
+        LoginResult r = auth.attemptLogin("admin", "admin123", "10.0.0.5", T0 + 6000);
         check("correct password is rejected while locked", r.getEvent().getOutcome() == LoginEvent.Outcome.ACCOUNT_LOCKED);
-        r = auth.attemptLogin("admin", "Adm!n#2026", "10.0.0.5", T0 + 40_000);
+        r = auth.attemptLogin("admin", "admin123", "10.0.0.5", T0 + 40_000);
         check("lock expires after 30s", r.getEvent().isSuccess());
     }
 
@@ -79,7 +81,7 @@ public class SelfTest {
     static void successResetsFailureCount() {
         AuthService auth = new AuthService();
         for (int i = 0; i < 3; i++) auth.attemptLogin("john", "bad" + i, "10.0.0.7", T0 + i * 1000L);
-        auth.attemptLogin("john", "John$4567", "10.0.0.7", T0 + 4000);
+        auth.attemptLogin("john", "john123", "10.0.0.7", T0 + 4000);
         for (int i = 0; i < 3; i++) auth.attemptLogin("john", "bad" + i, "10.0.0.7", T0 + 5000 + i * 1000L);
         check("success clears the account history (no brute-force)", !hasAlert(auth, ThreatType.BRUTE_FORCE));
     }
@@ -120,7 +122,7 @@ public class SelfTest {
     static void manualBlocklistRejectsEvenCorrectPassword() {
         AuthService auth = new AuthService();
         auth.blockIp("10.9.9.9", "test");
-        LoginResult r = auth.attemptLogin("admin", "Adm!n#2026", "10.9.9.9", T0);
+        LoginResult r = auth.attemptLogin("admin", "admin123", "10.9.9.9", T0);
         check("blocked IP is rejected before password check", r.getEvent().getOutcome() == LoginEvent.Outcome.IP_BLOCKED);
     }
 
@@ -191,7 +193,7 @@ public class SelfTest {
 
     static void dashboardAuthSessionAndRbac() {
         DashboardAuthService dash = new DashboardAuthService();
-        DashboardAuthService.LoginOutcome adminLogin = dash.login("admin", "Adm!n#2026", T0);
+        DashboardAuthService.LoginOutcome adminLogin = dash.login("admin", "admin123", T0);
         check("admin logs in with ADMIN role",
                 adminLogin.ok() && adminLogin.session().role() == DashboardAuthService.Role.ADMIN);
         check("session token authenticates before expiry",
@@ -201,13 +203,45 @@ public class SelfTest {
         check("session token invalidated after logout",
                 dash.authenticate(adminLogin.session().token(), T0 + 2000L) == null);
 
-        DashboardAuthService.RegisterOutcome reg = dash.register("analyst1", "Secret@99");
-        check("new user registers with ANALYST role",
-                reg.ok() && reg.user().role() == DashboardAuthService.Role.ANALYST);
+        DashboardAuthService.RegisterOutcome reg = dash.register("user1", "Secret@99");
+        check("new user registers with USER role",
+                reg.ok() && reg.user().role() == DashboardAuthService.Role.USER);
 
-        for (int i = 0; i < 5; i++) dash.login("analyst1", "wrong" + i, T0 + i * 100L);
-        DashboardAuthService.LoginOutcome locked = dash.login("analyst1", "Secret@99", T0 + 1000L);
+        for (int i = 0; i < 5; i++) dash.login("user1", "wrong" + i, T0 + i * 100L);
+        DashboardAuthService.LoginOutcome locked = dash.login("user1", "Secret@99", T0 + 1000L);
         check("dashboard auth locks after 5 failed attempts", !locked.ok());
+    }
+
+    static void websiteMonitorIsolationScanAndIngest() {
+        WebsiteMonitorService monitor = new WebsiteMonitorService(url -> new WebsiteMonitorService.ScanResult(
+                true, 200, 42, true, 85,
+                List.of(new WebsiteMonitorService.SiteFinding(
+                        T0, "12:00:00", "SCAN", "MEDIUM", "Missing CSP", "Add CSP header")),
+                null
+        ));
+
+        WebsiteMonitorService.MonitoredSite s1 = monitor.addSite("vivek", "Vivek Shop", "https://vivek-shop.example.com");
+        WebsiteMonitorService.MonitoredSite s2 = monitor.addSite("john", "John Blog", "https://john-blog.example.com");
+
+        monitor.scanSite(s1.siteId, "vivek", false);
+        check("user sees only their own websites",
+                monitor.sitesForUser("vivek").size() == 1 && monitor.sitesForUser("john").size() == 1);
+        check("admin sees all users' websites", monitor.allSites().size() == 2);
+
+        boolean denied = false;
+        try {
+            monitor.scanSite(s1.siteId, "john", false);
+        } catch (SecurityException expected) {
+            denied = true;
+        }
+        check("other user cannot scan someone else's website", denied);
+
+        for (int i = 0; i < 5; i++) {
+            monitor.ingestExternalAttempt(s1.siteId, s1.ingestKey, "customer1", null, false, "203.0.113.55", T0 + i * 1000L);
+        }
+        check("external webhook ingest detects BRUTE_FORCE on user website",
+                hasAlert(s1.siteAuth, ThreatType.BRUTE_FORCE));
+        check("other user's website remains clean", s2.siteAuth.getAlerts().isEmpty());
     }
 
     // ------------------------------------------------------------------

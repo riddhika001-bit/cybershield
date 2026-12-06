@@ -37,11 +37,11 @@ public class AuthService {
     /** Demo accounts (username -> password). Handy for testing and used by the attack simulator. */
     public static final Map<String, String> DEMO_USERS = new LinkedHashMap<>();
     static {
-        DEMO_USERS.put("admin", "Adm!n#2026");
-        DEMO_USERS.put("riddhika", "Rid@Cs2026");
-        DEMO_USERS.put("vivek", "Viv#Pass99");
-        DEMO_USERS.put("guest", "Guest@123");
-        DEMO_USERS.put("john", "John$4567");
+        DEMO_USERS.put("admin", "admin123");
+        DEMO_USERS.put("riddhika", "riddhika123");
+        DEMO_USERS.put("vivek", "vivek123");
+        DEMO_USERS.put("guest", "guest123");
+        DEMO_USERS.put("john", "john123");
     }
 
     private static final long ALERT_COOLDOWN_MS = 10_000;   // don't spam the same alert
@@ -115,30 +115,76 @@ public class AuthService {
 
         // 3) correct password
         if (acc != null && acc.checkPassword(password == null ? "" : password)) {
-            LoginEvent ev = new LoginEvent(username, ip, LoginEvent.Outcome.SUCCESS, now);
-            ThreatAlert suspicious = detector.analyzeSuccess(ev, now);   // must run before the history is cleared
-            tracker.clearUser(username);
-            totalSuccess++;
-            logEvent(ev, TimelineEntry.Kind.LOGIN_OK, "'" + username + "' logged in from " + ip);
-
-            List<ThreatAlert> raised = new ArrayList<>();
-            String msg = "Login successful. Welcome, " + username + "!";
-            if (suspicious != null) {
-                suspicious.setAction("Flagged for review - consider forcing a password reset");
-                addAlert(suspicious, true);
-                raised.add(suspicious);
-                msg += " (flagged as suspicious: it followed several failed attempts)";
-            }
-            return finish(new LoginResult(ev, raised, msg, currentRisk(username, ip, now)));
+            return recordSuccess(username, ip, now);
         }
 
         // 4) wrong password / unknown user -> feed the DSA engine
         LoginEvent.Outcome outcome = acc == null ? LoginEvent.Outcome.UNKNOWN_USER : LoginEvent.Outcome.WRONG_PASSWORD;
+        return recordFailure(username, ip, acc, outcome, now);
+    }
+
+    /**
+     * Records a login attempt forwarded from an external monitored website webhook
+     * without requiring the site's plaintext password.
+     */
+    public synchronized LoginResult recordExternalAttempt(String rawUser, String rawIp, boolean success, long now) {
+        String username = rawUser == null ? "" : rawUser.trim().toLowerCase();
+        String ip = rawIp == null ? "" : rawIp.trim();
+        totalAttempts++;
+        tracker.purge(now);
+
+        if (blocklist.isBlocked(ip)) {
+            LoginEvent ev = new LoginEvent(username, ip, LoginEvent.Outcome.IP_BLOCKED, now);
+            totalRejected++;
+            logEvent(ev, TimelineEntry.Kind.LOGIN_REJECTED,
+                    "IP " + ip + " is on the blocklist - request for '" + username + "' rejected");
+            return finish(new LoginResult(ev, List.of(), "Access denied: this IP address is blocked.",
+                    currentRisk(username, ip, now)));
+        }
+
+        UserAccount acc = users.computeIfAbsent(username, u -> new UserAccount(u, PasswordUtil.newToken()));
+        if (acc.isLocked(now)) {
+            LoginEvent ev = new LoginEvent(username, ip, LoginEvent.Outcome.ACCOUNT_LOCKED, now);
+            totalRejected++;
+            long secsLeft = (acc.remainingLockMs(now) + 999) / 1000;
+            logEvent(ev, TimelineEntry.Kind.LOGIN_REJECTED,
+                    "Account '" + username + "' is locked (" + secsLeft + "s left) - attempt from " + ip + " rejected");
+            return finish(new LoginResult(ev, List.of(),
+                    "Account temporarily locked. Try again in " + secsLeft + "s.", currentRisk(username, ip, now)));
+        }
+
+        if (success) {
+            return recordSuccess(username, ip, now);
+        }
+        return recordFailure(username, ip, acc, LoginEvent.Outcome.WRONG_PASSWORD, now);
+    }
+
+    private LoginResult recordSuccess(String username, String ip, long now) {
+        LoginEvent ev = new LoginEvent(username, ip, LoginEvent.Outcome.SUCCESS, now);
+        ThreatAlert suspicious = detector.analyzeSuccess(ev, now);   // must run before the history is cleared
+        tracker.clearUser(username);
+        totalSuccess++;
+        logEvent(ev, TimelineEntry.Kind.LOGIN_OK, "'" + username + "' logged in from " + ip);
+
+        List<ThreatAlert> raised = new ArrayList<>();
+        String msg = "Login successful. Welcome, " + username + "!";
+        if (suspicious != null) {
+            suspicious.setAction("Flagged for review - consider forcing a password reset");
+            addAlert(suspicious, true);
+            raised.add(suspicious);
+            msg += " (flagged as suspicious: it followed several failed attempts)";
+        }
+        return finish(new LoginResult(ev, raised, msg, currentRisk(username, ip, now)));
+    }
+
+    private LoginResult recordFailure(String username, String ip, UserAccount acc,
+                                      LoginEvent.Outcome outcome, long now) {
         LoginEvent ev = new LoginEvent(username, ip, outcome, now);
         totalFailed++;
         tracker.recordFailure(ev);
         logEvent(ev, TimelineEntry.Kind.LOGIN_FAIL,
-                (acc == null ? "Unknown user '" : "Wrong password for '") + username + "' from " + ip);
+                (outcome == LoginEvent.Outcome.UNKNOWN_USER ? "Unknown user '" : "Wrong password for '")
+                        + username + "' from " + ip);
 
         List<ThreatAlert> raised = detector.analyzeFailure(ev, now);
         for (ThreatAlert a : raised) {
@@ -146,7 +192,6 @@ public class AuthService {
             addAlert(a, acted);
         }
 
-        // The message is generic on purpose: never reveal whether the username exists.
         String msg = "Invalid username or password.";
         if (acc != null && acc.isLocked(now)) {
             msg += " This account has been locked for " + config.lockDurationMs / 1000 + "s because of suspicious activity.";

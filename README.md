@@ -65,25 +65,25 @@ CyberShield can automatically send real-time SMS or WhatsApp alerts via Twilio's
 
 ---
 
-## Dashboard Authentication & Roles
+## Dashboard Authentication & Roles (`ADMIN` & `USER`)
 
 The localhost dashboard is protected by **session-based authentication** (`HttpOnly; SameSite=Strict` cookies) and **salted SHA-256** password hashing:
 
-- **Sign In / Create Account:** Opening `http://localhost:8080` requires signing in (or registering a new `ANALYST` account).
+- **Sign In / Create Account:** Opening `http://localhost:8080` requires signing in (or registering a new `USER` account).
 - **Brute-force Lockout:** `5` consecutive failed dashboard logins temporarily lock sign-in for `30s`.
-- **Role-Based Access Control (RBAC):**
-  - `ADMIN` (`admin`, `riddhika`): Full access including IP blocklist, account unlock, auto-response toggles, Twilio alerts config, and system reset.
-  - `ANALYST` (`vivek`, `guest`, `john`, newly registered users): View dashboard, run attack simulations, inspect alerts/replay, and test manual logins (`/api/admin/*` returns `403 Forbidden`).
+- **Two Login Roles:**
+  - **`USER`** (`vivek`, `guest`, `john`, newly registered users): Opens the **My Websites** portal where the user can submit their own website URL, run security header/HTTPS/availability scans, enable **60s continuous background monitoring**, test attack scenarios against their website, or connect their live website via `POST /api/sites/ingest` (`siteId` + `ingestKey`) to detect future login threats. Users only see their own websites.
+  - **`ADMIN`** (`admin`, `riddhika`): Sees **everything** across the platform — the global SOC Dashboard, **All User Websites** (every user's registered websites and detected threats), Attack Simulation, Threat Alerts, Attack Replay, Manual Login, IP Blocklist, Twilio alerts config, and system reset.
 
 ## Demo Accounts
 
 | Username | Password | Role |
 |---|---|---|
-| `admin` | `Adm!n#2026` | `ADMIN` |
-| `riddhika` | `Rid@Cs2026` | `ADMIN` |
-| `vivek` | `Viv#Pass99` | `ANALYST` |
-| `guest` | `Guest@123` | `ANALYST` |
-| `john` | `John$4567` | `ANALYST` |
+| `admin` | `admin123` | `ADMIN` |
+| `riddhika` | `riddhika123` | `ADMIN` |
+| `vivek` | `vivek123` | `USER` |
+| `guest` | `guest123` | `USER` |
+| `john` | `john123` | `USER` |
 
 ---
 

@@ -12,6 +12,9 @@ import service.BlocklistService;
 import service.DashboardAuthService;
 import service.SecurityConfig;
 import service.TwilioNotifier;
+import service.WebsiteMonitorService;
+import service.WebsiteMonitorService.MonitoredSite;
+import service.WebsiteMonitorService.SiteFinding;
 import simulation.AttackSimulator;
 import simulation.AttackSimulator.Attempt;
 import simulation.AttackSimulator.Scenario;
@@ -50,11 +53,14 @@ public class WebMain {
     private final DashboardAuthService dashboardAuth = new DashboardAuthService();
     private final AttackSimulator simulator = new AttackSimulator();
     private final TwilioNotifier twilio = TwilioNotifier.fromEnvironment();
+    private final WebsiteMonitorService siteMonitor = new WebsiteMonitorService();
     private final Path webRoot;
 
     public WebMain(Path webRoot) {
         this.webRoot = webRoot;
         this.auth.addAlertListener(twilio::notifyAsync);
+        this.siteMonitor.addGlobalAlertListener(twilio::notifyAsync);
+        this.siteMonitor.startPeriodicMonitoring(60);
     }
 
     public static void main(String[] args) throws IOException {
@@ -89,6 +95,12 @@ public class WebMain {
         server.createContext("/api/admin/twilio/config", this::handleTwilioConfig);
         server.createContext("/api/admin/twilio/test", this::handleTwilioTest);
         server.createContext("/api/admin/reset", this::handleReset);
+        server.createContext("/api/sites/add", this::handleSiteAdd);
+        server.createContext("/api/sites/scan", this::handleSiteScan);
+        server.createContext("/api/sites/toggle", this::handleSiteToggle);
+        server.createContext("/api/sites/delete", this::handleSiteDelete);
+        server.createContext("/api/sites/simulate", this::handleSiteSimulate);
+        server.createContext("/api/sites/ingest", this::handleSiteIngest);
         server.createContext("/", this::handleStatic);
 
         server.setExecutor(Executors.newFixedThreadPool(4));
@@ -214,7 +226,7 @@ public class WebMain {
 
     private void handleLogin(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
-        if (requireSession(ex) == null) return;
+        if (requireAdmin(ex) == null) return;
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
@@ -237,7 +249,7 @@ public class WebMain {
 
     private void handleSimulateInstant(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
-        if (requireSession(ex) == null) return;
+        if (requireAdmin(ex) == null) return;
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
@@ -383,6 +395,150 @@ public class WebMain {
                 : "Twilio test failed: " + rec.detail();
         sendJson(ex, ok ? 200 : 400,
                 "{\"ok\":" + ok + ",\"message\":" + JsonUtil.escape(msg) + ",\"record\":" + deliveryRecordJson(rec) + "}");
+    }
+
+    // =====================================================================
+    //  Website Monitoring Handlers (USER owns theirs, ADMIN sees all)
+    // =====================================================================
+
+    private void handleSiteAdd(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        DashboardAuthService.Session session = requireSession(ex);
+        if (session == null) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String name = JsonUtil.str(body, "name");
+        String url = JsonUtil.str(body, "url");
+        try {
+            MonitoredSite site = siteMonitor.addSite(session.username(), name, url);
+            siteMonitor.scanSite(site.siteId, session.username(), session.role() == DashboardAuthService.Role.ADMIN);
+            sendJson(ex, 201, "{\"ok\":true,\"message\":\"Website added and initial security scan completed.\",\"site\":"
+                    + siteJson(site, System.currentTimeMillis()) + "}");
+        } catch (IllegalArgumentException e) {
+            sendJson(ex, 400, errorJson(e.getMessage()));
+        }
+    }
+
+    private void handleSiteScan(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        DashboardAuthService.Session session = requireSession(ex);
+        if (session == null) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String siteId = JsonUtil.str(body, "siteId").trim();
+        boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
+        try {
+            siteMonitor.scanSite(siteId, session.username(), isAdmin);
+            MonitoredSite site = siteMonitor.getSite(siteId, session.username(), isAdmin);
+            sendJson(ex, 200, "{\"ok\":true,\"message\":\"Security scan completed.\",\"site\":"
+                    + siteJson(site, System.currentTimeMillis()) + "}");
+        } catch (SecurityException e) {
+            sendJson(ex, 403, errorJson(e.getMessage()));
+        } catch (IllegalArgumentException e) {
+            sendJson(ex, 404, errorJson(e.getMessage()));
+        }
+    }
+
+    private void handleSiteToggle(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        DashboardAuthService.Session session = requireSession(ex);
+        if (session == null) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String siteId = JsonUtil.str(body, "siteId").trim();
+        Boolean enabled = JsonUtil.bool(body, "enabled");
+        boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
+        try {
+            boolean state = siteMonitor.setMonitoring(siteId, session.username(), isAdmin, enabled == null || enabled);
+            sendJson(ex, 200, "{\"ok\":true,\"enabled\":" + state + ",\"message\":\"Continuous monitoring "
+                    + (state ? "enabled" : "paused") + ".\"}");
+        } catch (SecurityException e) {
+            sendJson(ex, 403, errorJson(e.getMessage()));
+        } catch (IllegalArgumentException e) {
+            sendJson(ex, 404, errorJson(e.getMessage()));
+        }
+    }
+
+    private void handleSiteDelete(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        DashboardAuthService.Session session = requireSession(ex);
+        if (session == null) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String siteId = JsonUtil.str(body, "siteId").trim();
+        boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
+        try {
+            siteMonitor.deleteSite(siteId, session.username(), isAdmin);
+            sendJson(ex, 200, "{\"ok\":true,\"message\":\"Website removed.\"}");
+        } catch (SecurityException e) {
+            sendJson(ex, 403, errorJson(e.getMessage()));
+        } catch (IllegalArgumentException e) {
+            sendJson(ex, 404, errorJson(e.getMessage()));
+        }
+    }
+
+    private void handleSiteSimulate(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        DashboardAuthService.Session session = requireSession(ex);
+        if (session == null) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String siteId = JsonUtil.str(body, "siteId").trim();
+        String scenRaw = JsonUtil.str(body, "scenario").trim();
+        Scenario scenario;
+        try {
+            scenario = scenRaw.isEmpty() ? Scenario.FULL_ASSAULT : Scenario.valueOf(scenRaw);
+        } catch (IllegalArgumentException e) {
+            sendJson(ex, 400, errorJson("Unknown scenario: " + scenRaw));
+            return;
+        }
+
+        boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
+        try {
+            List<LoginResult> results = siteMonitor.simulateAttackOnSite(
+                    siteId, session.username(), isAdmin, scenario, System.currentTimeMillis());
+            sendJson(ex, 200, "{\"ok\":true,\"count\":" + results.size()
+                    + ",\"message\":\"Executed " + scenario.name() + " against website (" + results.size() + " attempts).\"}");
+        } catch (SecurityException e) {
+            sendJson(ex, 403, errorJson(e.getMessage()));
+        } catch (IllegalArgumentException e) {
+            sendJson(ex, 404, errorJson(e.getMessage()));
+        }
+    }
+
+    /** External website webhook: authenticates with siteId + ingestKey so future live traffic is monitored. */
+    private void handleSiteIngest(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String siteId = JsonUtil.str(body, "siteId").trim();
+        String ingestKey = JsonUtil.str(body, "ingestKey").trim();
+        String username = JsonUtil.str(body, "username").trim();
+        String password = body.containsKey("password") ? JsonUtil.str(body, "password") : null;
+        Boolean success = JsonUtil.bool(body, "success");
+        String ip = JsonUtil.str(body, "ip").trim();
+
+        if (username.isEmpty()) {
+            sendJson(ex, 400, errorJson("username is required."));
+            return;
+        }
+        if (!BlocklistService.isValidIpv4(ip)) {
+            sendJson(ex, 400, errorJson("Valid IPv4 address is required."));
+            return;
+        }
+        try {
+            LoginResult res = siteMonitor.ingestExternalAttempt(
+                    siteId, ingestKey, username, password, success, ip, System.currentTimeMillis());
+            sendJson(ex, 200, loginResultJson(res));
+        } catch (SecurityException e) {
+            sendJson(ex, 403, errorJson(e.getMessage()));
+        }
     }
 
     // =====================================================================
@@ -564,28 +720,137 @@ public class WebMain {
             }
             sb.append("],");
 
-            // twilio status & delivery log (never exposes authToken)
-            TwilioNotifier.Snapshot tw = twilio.snapshot();
-            List<TwilioNotifier.DeliveryRecord> twHistory = twilio.getHistory();
-            sb.append("\"twilio\":{")
-              .append("\"configured\":").append(tw.isConfigured()).append(',')
-              .append("\"enabled\":").append(tw.enabled()).append(',')
-              .append("\"accountSidMasked\":").append(JsonUtil.escape(twilio.maskedAccountSid())).append(',')
-              .append("\"hasAuthToken\":").append(tw.authToken() != null && !tw.authToken().isBlank()).append(',')
-              .append("\"fromNumber\":").append(JsonUtil.escape(tw.fromNumber())).append(',')
-              .append("\"toNumber\":").append(JsonUtil.escape(tw.toNumber())).append(',')
-              .append("\"minLevel\":").append(JsonUtil.escape(tw.minLevel().name())).append(',')
-              .append("\"channel\":").append(JsonUtil.escape(tw.channel())).append(',')
-              .append("\"history\":[");
-            for (int i = 0; i < twHistory.size(); i++) {
-                if (i > 0) sb.append(',');
-                sb.append(deliveryRecordJson(twHistory.get(i)));
+            boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
+
+            // twilio status & delivery log (ADMIN only; never exposes authToken)
+            if (isAdmin) {
+                TwilioNotifier.Snapshot tw = twilio.snapshot();
+                List<TwilioNotifier.DeliveryRecord> twHistory = twilio.getHistory();
+                sb.append("\"twilio\":{")
+                  .append("\"configured\":").append(tw.isConfigured()).append(',')
+                  .append("\"enabled\":").append(tw.enabled()).append(',')
+                  .append("\"accountSidMasked\":").append(JsonUtil.escape(twilio.maskedAccountSid())).append(',')
+                  .append("\"hasAuthToken\":").append(tw.authToken() != null && !tw.authToken().isBlank()).append(',')
+                  .append("\"fromNumber\":").append(JsonUtil.escape(tw.fromNumber())).append(',')
+                  .append("\"toNumber\":").append(JsonUtil.escape(tw.toNumber())).append(',')
+                  .append("\"minLevel\":").append(JsonUtil.escape(tw.minLevel().name())).append(',')
+                  .append("\"channel\":").append(JsonUtil.escape(tw.channel())).append(',')
+                  .append("\"history\":[");
+                for (int i = 0; i < twHistory.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    sb.append(deliveryRecordJson(twHistory.get(i)));
+                }
+                sb.append("]},");
+            } else {
+                sb.append("\"twilio\":null,");
             }
-            sb.append("]}");
+
+            // monitored websites: USER sees only theirs; ADMIN sees ALL users' websites
+            List<MonitoredSite> visibleSites = isAdmin
+                    ? siteMonitor.allSites()
+                    : siteMonitor.sitesForUser(session.username());
+            sb.append("\"sites\":[");
+            for (int i = 0; i < visibleSites.size(); i++) {
+                if (i > 0) sb.append(',');
+                sb.append(siteJson(visibleSites.get(i), now));
+            }
+            sb.append(']');
 
             sb.append('}');
             return sb.toString();
         }
+    }
+
+    private String siteJson(MonitoredSite s, long now) {
+        synchronized (s) {
+            AuthService.Stats st = s.siteAuth.stats(now);
+            List<ThreatAlert> siteAlerts = s.siteAuth.getAlerts();
+            List<LoginEvent> siteEvents = s.siteAuth.getEventLog();
+            List<AuthService.IpStatus> siteIps = s.siteAuth.ipStatuses(now);
+
+            StringBuilder sb = new StringBuilder(1024);
+            sb.append('{')
+              .append("\"siteId\":").append(JsonUtil.escape(s.siteId)).append(',')
+              .append("\"ownerUsername\":").append(JsonUtil.escape(s.ownerUsername)).append(',')
+              .append("\"name\":").append(JsonUtil.escape(s.name)).append(',')
+              .append("\"url\":").append(JsonUtil.escape(s.url)).append(',')
+              .append("\"ingestKey\":").append(JsonUtil.escape(s.ingestKey)).append(',')
+              .append("\"monitoringEnabled\":").append(s.monitoringEnabled).append(',')
+              .append("\"lastCheckedAt\":").append(s.lastCheckedAt).append(',')
+              .append("\"lastCheckedTime\":").append(JsonUtil.escape(
+                      s.lastCheckedAt == 0 ? "Never" : TIME_FMT.format(Instant.ofEpochMilli(s.lastCheckedAt)))).append(',')
+              .append("\"reachability\":").append(JsonUtil.escape(s.reachability)).append(',')
+              .append("\"httpStatus\":").append(s.httpStatus).append(',')
+              .append("\"latencyMs\":").append(s.latencyMs).append(',')
+              .append("\"httpsEnabled\":").append(s.httpsEnabled).append(',')
+              .append("\"scanScore\":").append(s.scanScore).append(',')
+              .append("\"healthScore\":").append(s.effectiveHealthScore(now)).append(',')
+              .append("\"stats\":{")
+              .append("\"attempts\":").append(st.attempts()).append(',')
+              .append("\"failures\":").append(st.failures()).append(',')
+              .append("\"rejected\":").append(st.rejected()).append(',')
+              .append("\"lockedNow\":").append(st.lockedNow()).append(',')
+              .append("\"blockedIps\":").append(st.blockedIps()).append(',')
+              .append("\"alerts\":").append(st.alerts())
+              .append("},");
+
+            sb.append("\"scanFindings\":[");
+            for (int i = 0; i < s.scanFindings.size(); i++) {
+                if (i > 0) sb.append(',');
+                sb.append(siteFindingJson(s.scanFindings.get(i)));
+            }
+            sb.append("],");
+
+            sb.append("\"threatFeed\":[");
+            for (int i = 0; i < s.threatFeed.size(); i++) {
+                if (i > 0) sb.append(',');
+                sb.append(siteFindingJson(s.threatFeed.get(i)));
+            }
+            sb.append("],");
+
+            sb.append("\"alerts\":[");
+            for (int i = siteAlerts.size() - 1, idx = 0; i >= 0; i--, idx++) {
+                if (idx > 0) sb.append(',');
+                sb.append(alertJson(siteAlerts.get(i)));
+            }
+            sb.append("],");
+
+            sb.append("\"events\":[");
+            int shown = 0;
+            for (int i = siteEvents.size() - 1; i >= 0 && shown < 50; i--, shown++) {
+                if (shown > 0) sb.append(',');
+                sb.append(loginEventJson(siteEvents.get(i)));
+            }
+            sb.append("],");
+
+            sb.append("\"ips\":[");
+            for (int i = 0; i < siteIps.size(); i++) {
+                if (i > 0) sb.append(',');
+                AuthService.IpStatus ip = siteIps.get(i);
+                sb.append('{')
+                  .append("\"ip\":").append(JsonUtil.escape(ip.ip())).append(',')
+                  .append("\"failures\":").append(ip.failures()).append(',')
+                  .append("\"risk\":").append(ip.risk()).append(',')
+                  .append("\"level\":").append(JsonUtil.escape(ip.level().name())).append(',')
+                  .append("\"blocked\":").append(ip.blocked())
+                  .append('}');
+            }
+            sb.append(']');
+
+            sb.append('}');
+            return sb.toString();
+        }
+    }
+
+    private String siteFindingJson(SiteFinding f) {
+        return "{"
+                + "\"timestamp\":" + f.timestamp() + ","
+                + "\"time\":" + JsonUtil.escape(f.time()) + ","
+                + "\"source\":" + JsonUtil.escape(f.source()) + ","
+                + "\"severity\":" + JsonUtil.escape(f.severity()) + ","
+                + "\"title\":" + JsonUtil.escape(f.title()) + ","
+                + "\"detail\":" + JsonUtil.escape(f.detail())
+                + "}";
     }
 
     private String deliveryRecordJson(TwilioNotifier.DeliveryRecord r) {
