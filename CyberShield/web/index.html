@@ -40,8 +40,8 @@
         <button id="auth-submit-btn" class="btn btn-primary" type="submit">Sign In</button>
       </form>
 
-      <div class="auth-demo-box">
-        <div class="muted-small" style="margin-bottom:6px;">Quick demo sign-in (salted SHA-256 + RBAC):</div>
+      <div id="auth-demo-box" class="auth-demo-box hidden">
+        <div class="muted-small" style="margin-bottom:6px;">Demo Mode is ON — quick sign-in helpers:</div>
         <div class="btn-group">
           <button class="btn btn-sm btn-secondary" type="button" data-demo-auth="admin" data-demo-pass="admin123">
             Fill Admin (admin)
@@ -74,10 +74,13 @@
           <span class="dot"></span> LIVE
         </span>
         <span id="user-pill" class="pill pill-user">user</span>
+        <button id="demo-mode-pill" class="pill pill-btn" data-admin-only="true" type="button" title="Toggle Optional Demo Mode for Presentations">
+          Mode: REAL
+        </button>
         <button id="twilio-pill-btn" class="pill pill-btn" data-admin-only="true" type="button" title="Configure Twilio alerts">
           Twilio: OFF
         </button>
-        <button id="quick-assault-btn" class="btn btn-primary" data-admin-only="true" type="button">
+        <button id="quick-assault-btn" class="btn btn-primary" data-admin-only="true" data-demo-only="true" type="button">
           Simulate Full Assault
         </button>
         <button id="quick-reset-btn" class="btn btn-ghost" data-admin-only="true" type="button">
@@ -96,7 +99,7 @@
       <button id="websites-tab-btn" class="tab" data-tab="websites" type="button">
         <span id="websites-tab-label">My Websites</span> <span id="sites-count-badge" class="tab-badge">0</span>
       </button>
-      <button class="tab" data-tab="simulation" data-admin-only="true" type="button">
+      <button class="tab" data-tab="simulation" data-admin-only="true" data-demo-only="true" type="button">
         Attack Simulation <span id="sim-running-badge" class="tab-badge hidden">RUN</span>
       </button>
       <button class="tab" data-tab="alerts" data-admin-only="true" type="button">
@@ -105,7 +108,7 @@
       <button class="tab" data-tab="replay" data-admin-only="true" type="button">
         Attack Replay
       </button>
-      <button class="tab" data-tab="login" data-admin-only="true" type="button">
+      <button class="tab" data-tab="login" data-admin-only="true" data-demo-only="true" type="button">
         Manual Login
       </button>
       <button class="tab" data-tab="admin" data-admin-only="true" type="button">
@@ -350,8 +353,8 @@
                 <h2>Ongoing &amp; Future Threat Protection</h2>
                 <span class="muted-small">Test attacks or connect live site</span>
               </div>
-              <div class="detail-section" style="margin-top:0;">
-                <h3>Test Threat Detection on This Website</h3>
+              <div id="site-sim-box" class="detail-section hidden" data-demo-only="true" style="margin-top:0;margin-bottom:14px;">
+                <h3>Test Threat Detection on This Website (Demo Mode)</h3>
                 <div class="inline-form">
                   <select id="site-sim-scenario" style="flex:1;"></select>
                   <button id="site-sim-btn" class="btn btn-danger" type="button">Simulate Attack</button>
@@ -359,11 +362,22 @@
               </div>
 
               <div class="detail-section">
-                <h3>Connect Your Live Website (Future Login Monitoring)</h3>
-                <p class="muted-small" style="margin:4px 0 8px;">
-                  Send future login events from your website backend to this endpoint so CyberShield detects brute-force, credential stuffing, and distributed attacks in real time:
-                </p>
-                <pre id="insp-webhook-code" class="code-box"></pre>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <h3 style="margin:0;">1-Line Live Website Script Tag</h3>
+                  <div class="btn-group">
+                    <button id="copy-agent-btn" class="btn btn-sm btn-secondary" type="button">Copy Script</button>
+                    <button id="site-webhook-ping-btn" class="btn btn-sm btn-primary" type="button">Test Live Webhook</button>
+                  </div>
+                </div>
+                <pre id="insp-agent-code" class="code-box" style="margin-top:6px;"></pre>
+              </div>
+
+              <div class="detail-section">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <h3 style="margin:0;">Backend Webhook Endpoint (POST JSON)</h3>
+                  <button id="copy-webhook-btn" class="btn btn-sm btn-secondary" type="button">Copy JSON</button>
+                </div>
+                <pre id="insp-webhook-code" class="code-box" style="margin-top:6px;"></pre>
               </div>
             </div>
           </div>
@@ -655,6 +669,10 @@
                   <input id="cfg-autoblock" type="checkbox" checked>
                   <span>Auto-block attacking IP addresses</span>
                 </label>
+                <label class="toggle-row">
+                  <input id="cfg-demomode" type="checkbox">
+                  <span>Optional Demo Mode (show presentation attack simulators)</span>
+                </label>
               </div>
             </div>
 
@@ -741,6 +759,65 @@
               <span class="muted-small" id="twilio-channel-label">Channel: SMS</span>
             </div>
             <div id="twilio-feed-list" class="twilio-feed-list"></div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Outbound Threat Webhook (Slack / Discord / Custom)</h2>
+              <span id="webhook-status-badge" class="badge badge-muted">OFF</span>
+            </div>
+            <p class="muted-small" style="margin-top:0;">
+              Fires a real-time JSON HTTP POST to your external webhook URL whenever a threat alert meets the threshold.
+            </p>
+            <form id="webhook-form" class="stack-form">
+              <div class="field">
+                <label for="webhook-url">Webhook URL</label>
+                <input id="webhook-url" type="text" placeholder="https://hooks.slack.com/services/... or https://discord.com/api/webhooks/...">
+              </div>
+              <div class="two-col-tight" style="align-items:center;">
+                <div class="field">
+                  <label for="webhook-min-level">Minimum Alert Level</label>
+                  <select id="webhook-min-level">
+                    <option value="LOW">LOW</option>
+                    <option value="MEDIUM" selected>MEDIUM+</option>
+                    <option value="HIGH">HIGH+</option>
+                    <option value="CRITICAL">CRITICAL</option>
+                  </select>
+                </div>
+                <label class="toggle-row" style="margin-top:16px;">
+                  <input id="webhook-enabled" type="checkbox">
+                  <span>Enable outbound webhook</span>
+                </label>
+              </div>
+              <div class="btn-group">
+                <button class="btn btn-primary" type="submit">Save Webhook</button>
+                <button id="webhook-test-btn" class="btn btn-secondary" type="button">Send Test Webhook</button>
+              </div>
+            </form>
+            <div id="webhook-feedback" class="feedback-line"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Outbound Webhook Deliveries</h2>
+              <span class="muted-small">Real-time HTTP POST log</span>
+            </div>
+            <div class="table-wrap table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Level</th>
+                    <th>Subject</th>
+                    <th>Status</th>
+                    <th>HTTP / Detail</th>
+                  </tr>
+                </thead>
+                <tbody id="webhook-history-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>

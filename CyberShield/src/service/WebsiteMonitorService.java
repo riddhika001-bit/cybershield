@@ -2,15 +2,19 @@ package service;
 
 import model.LoginResult;
 import model.ThreatAlert;
-import model.ThreatLevel;
 import simulation.AttackSimulator;
 import simulation.AttackSimulator.Scenario;
 
+import javax.net.ssl.HttpsURLConnection;
 import java.net.URI;
+import java.net.URL;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -25,9 +29,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 
 /**
- * Monitors user-submitted websites for both immediate security posture issues (HTTPS, security headers,
- * reachability/outages) and ongoing/future login threats via per-site AuthService DSA sliding windows
- * and periodic background scanning.
+ * Monitors user-submitted websites for real security posture issues (TLS certificate expiry, HTTPS,
+ * security headers, cookie flags, server leakage, reachability) and ongoing login threats via
+ * per-site AuthService DSA sliding windows and periodic background scanning.
+ * When initialized with a data directory, websites and their threat feeds persist across restarts.
  */
 public class WebsiteMonitorService {
 
@@ -67,7 +72,8 @@ public class WebsiteMonitorService {
         public final String ingestKey;
         public final long createdAt;
         public final String alertPhone;
-        public final AuthService siteAuth = new AuthService();
+        public final AuthService siteAuth;
+        private final Path feedFile;
 
         public boolean monitoringEnabled = true;
         public long lastCheckedAt = 0;
@@ -76,11 +82,12 @@ public class WebsiteMonitorService {
         public long latencyMs = 0;
         public boolean httpsEnabled;
         public int scanScore = 100;
+        public String webhookUrl = "";
         public List<SiteFinding> scanFindings = new ArrayList<>();
         public final List<SiteFinding> threatFeed = new ArrayList<>();
 
         MonitoredSite(String siteId, String ownerUsername, String name, String url,
-                      String ingestKey, String alertPhone, long createdAt) {
+                      String ingestKey, String alertPhone, long createdAt, Path siteDataDir) {
             this.siteId = siteId;
             this.ownerUsername = ownerUsername;
             this.name = name;
@@ -89,6 +96,9 @@ public class WebsiteMonitorService {
             this.alertPhone = alertPhone == null ? "" : alertPhone.trim();
             this.createdAt = createdAt;
             this.httpsEnabled = url.toLowerCase().startsWith("https://");
+            this.siteAuth = new AuthService(siteDataDir);
+            this.feedFile = siteDataDir == null ? null : siteDataDir.resolve("feed.db");
+            loadFeed();
         }
 
         public synchronized void addFeedItem(SiteFinding f) {
@@ -96,6 +106,7 @@ public class WebsiteMonitorService {
             if (threatFeed.size() > MAX_THREAT_FEED) {
                 threatFeed.remove(threatFeed.size() - 1);
             }
+            saveFeed();
         }
 
         public synchronized int effectiveHealthScore(long now) {
@@ -103,12 +114,40 @@ public class WebsiteMonitorService {
             if ("PENDING".equals(reachability)) return loginScore;
             return Math.min(loginScore, scanScore);
         }
+
+        private void loadFeed() {
+            if (feedFile == null) return;
+            for (String line : DataStore.readLines(feedFile)) {
+                String[] p = line.split("\\|", 6);
+                if (p.length < 6) continue;
+                try {
+                    long ts = Long.parseLong(p[0]);
+                    threatFeed.add(new SiteFinding(ts, DataStore.dec(p[1]), DataStore.dec(p[2]),
+                            DataStore.dec(p[3]), DataStore.dec(p[4]), DataStore.dec(p[5])));
+                } catch (Exception ignored) {
+                    // skip malformed line
+                }
+            }
+        }
+
+        private void saveFeed() {
+            if (feedFile == null) return;
+            List<String> lines = new ArrayList<>(threatFeed.size());
+            for (SiteFinding f : threatFeed) {
+                lines.add(f.timestamp() + "|" + DataStore.enc(f.time()) + "|" + DataStore.enc(f.source())
+                        + "|" + DataStore.enc(f.severity()) + "|" + DataStore.enc(f.title())
+                        + "|" + DataStore.enc(f.detail()));
+            }
+            DataStore.writeLines(feedFile, lines);
+        }
     }
 
     private final SiteProbe probe;
+    private final Path dataDir;
     private final AttackSimulator simulator = new AttackSimulator();
     private final Map<String, MonitoredSite> sites = new LinkedHashMap<>();
     private final List<BiConsumer<ThreatAlert, String>> globalAlertListeners = new ArrayList<>();
+    private final List<Runnable> changeListeners = new ArrayList<>();
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "cybershield-site-monitor");
         t.setDaemon(true);
@@ -117,11 +156,21 @@ public class WebsiteMonitorService {
     private int nextId = 1;
 
     public WebsiteMonitorService() {
-        this(new HttpSiteProbe());
+        this(new HttpSiteProbe(), null);
     }
 
     public WebsiteMonitorService(SiteProbe probe) {
+        this(probe, null);
+    }
+
+    public WebsiteMonitorService(Path dataDir) {
+        this(new HttpSiteProbe(), dataDir);
+    }
+
+    public WebsiteMonitorService(SiteProbe probe, Path dataDir) {
         this.probe = probe;
+        this.dataDir = dataDir;
+        loadFromDisk();
     }
 
     public void addGlobalAlertListener(BiConsumer<ThreatAlert, String> listener) {
@@ -130,8 +179,23 @@ public class WebsiteMonitorService {
         }
     }
 
+    public void addChangeListener(Runnable listener) {
+        synchronized (changeListeners) {
+            changeListeners.add(listener);
+        }
+    }
+
+    private void fireChanged() {
+        List<Runnable> copy;
+        synchronized (changeListeners) {
+            copy = new ArrayList<>(changeListeners);
+        }
+        for (Runnable r : copy) r.run();
+    }
+
     /** Starts periodic background scanning so future website threats/outages are caught automatically. */
     public void startPeriodicMonitoring(long intervalSeconds) {
+        scheduler.schedule(this::scanAllEnabledSites, 2, TimeUnit.SECONDS);
         scheduler.scheduleAtFixedRate(this::scanAllEnabledSites, intervalSeconds, intervalSeconds, TimeUnit.SECONDS);
     }
 
@@ -153,7 +217,18 @@ public class WebsiteMonitorService {
         String siteId = "site-" + (nextId++);
         String ingestKey = PasswordUtil.newToken().substring(0, 24);
 
-        MonitoredSite site = new MonitoredSite(siteId, owner, name, cleanUrl, ingestKey, alertPhone, System.currentTimeMillis());
+        MonitoredSite site = createSiteInstance(siteId, owner, name, cleanUrl, ingestKey, alertPhone, System.currentTimeMillis());
+        sites.put(siteId, site);
+        saveSitesIndex();
+        fireChanged();
+        return site;
+    }
+
+    private MonitoredSite createSiteInstance(String siteId, String owner, String name, String cleanUrl,
+                                             String ingestKey, String alertPhone, long createdAt) {
+        Path siteDataDir = dataDir == null ? null : dataDir.resolve("sites").resolve(siteId);
+        MonitoredSite site = new MonitoredSite(siteId, owner, name, cleanUrl, ingestKey, alertPhone, createdAt, siteDataDir);
+        site.siteAuth.addChangeListener(this::fireChanged);
         site.siteAuth.addAlertListener(alert -> {
             site.addFeedItem(new SiteFinding(
                     alert.getTimestamp(),
@@ -165,8 +240,6 @@ public class WebsiteMonitorService {
             ));
             notifyGlobalAlert(alert, site.alertPhone);
         });
-
-        sites.put(siteId, site);
         return site;
     }
 
@@ -179,12 +252,16 @@ public class WebsiteMonitorService {
     public synchronized boolean setMonitoring(String siteId, String actorUsername, boolean isAdmin, boolean enabled) {
         MonitoredSite site = requireAccess(siteId, actorUsername, isAdmin);
         site.monitoringEnabled = enabled;
+        saveSitesIndex();
+        fireChanged();
         return site.monitoringEnabled;
     }
 
     public synchronized void deleteSite(String siteId, String actorUsername, boolean isAdmin) {
         requireAccess(siteId, actorUsername, isAdmin);
         sites.remove(siteId);
+        saveSitesIndex();
+        fireChanged();
     }
 
     public synchronized List<LoginResult> simulateAttackOnSite(
@@ -261,8 +338,12 @@ public class WebsiteMonitorService {
         ScanResult result = probe.probe(site.url);
         long now = System.currentTimeMillis();
         String prevReachability;
+        java.util.Set<String> prevTitles = new java.util.HashSet<>();
+        boolean hadPreviousFindings;
         synchronized (site) {
             prevReachability = site.reachability;
+            hadPreviousFindings = !site.scanFindings.isEmpty();
+            for (SiteFinding prev : site.scanFindings) prevTitles.add(prev.title());
             site.lastCheckedAt = now;
             site.reachability = result.reachable() ? "ONLINE" : "UNREACHABLE";
             site.httpStatus = result.httpStatus();
@@ -271,18 +352,28 @@ public class WebsiteMonitorService {
             site.scanScore = result.securityScore();
             site.scanFindings = new ArrayList<>(result.findings());
         }
+        saveSitesIndex();
 
-        // Record critical changes or findings into threatFeed so ongoing threats are visible in timeline
-        boolean firstScan = "PENDING".equals(prevReachability);
+        boolean firstScan = "PENDING".equals(prevReachability) && site.threatFeed.isEmpty();
         if (!result.reachable()) {
-            site.addFeedItem(new SiteFinding(
-                    now, TIME_FMT.format(Instant.ofEpochMilli(now)), "SCAN", "CRITICAL",
-                    "[" + site.name + "] Website unreachable / possible downtime",
-                    result.errorMessage() == null ? "Failed to connect to " + site.url : result.errorMessage()
-            ));
+            if (!"UNREACHABLE".equals(prevReachability)) {
+                site.addFeedItem(new SiteFinding(
+                        now, TIME_FMT.format(Instant.ofEpochMilli(now)), "SCAN", "CRITICAL",
+                        "[" + site.name + "] Website unreachable / possible downtime",
+                        result.errorMessage() == null ? "Failed to connect to " + site.url : result.errorMessage()
+                ));
+            }
         } else {
+            if ("UNREACHABLE".equals(prevReachability)) {
+                site.addFeedItem(new SiteFinding(
+                        now, TIME_FMT.format(Instant.ofEpochMilli(now)), "SCAN", "LOW",
+                        "[" + site.name + "] Website back online (HTTP " + result.httpStatus() + ")",
+                        "Recovered reachability (" + result.latencyMs() + " ms)."
+                ));
+            }
             for (SiteFinding f : result.findings()) {
-                if (firstScan || "HIGH".equals(f.severity()) || "CRITICAL".equals(f.severity())) {
+                boolean isNew = firstScan || (hadPreviousFindings && !prevTitles.contains(f.title()));
+                if (isNew) {
                     site.addFeedItem(f);
                 }
             }
@@ -290,10 +381,11 @@ public class WebsiteMonitorService {
                 site.addFeedItem(new SiteFinding(
                         now, TIME_FMT.format(Instant.ofEpochMilli(now)), "SCAN", "LOW",
                         "[" + site.name + "] Security posture healthy (HTTP " + result.httpStatus() + ")",
-                        "HTTPS enabled and core security headers present (" + result.latencyMs() + " ms)."
+                        "HTTPS, TLS certificate, and core security headers verified (" + result.latencyMs() + " ms)."
                 ));
             }
         }
+        fireChanged();
         return result;
     }
 
@@ -305,6 +397,72 @@ public class WebsiteMonitorService {
         for (BiConsumer<ThreatAlert, String> l : copy) {
             l.accept(alert, alertPhone);
         }
+    }
+
+    private synchronized void saveSitesIndex() {
+        if (dataDir == null) return;
+        List<String> lines = new ArrayList<>(sites.size());
+        for (MonitoredSite s : sites.values()) {
+            lines.add(DataStore.enc(s.siteId)
+                    + "|" + DataStore.enc(s.ownerUsername)
+                    + "|" + DataStore.enc(s.name)
+                    + "|" + DataStore.enc(s.url)
+                    + "|" + DataStore.enc(s.ingestKey)
+                    + "|" + DataStore.enc(s.alertPhone)
+                    + "|" + s.monitoringEnabled
+                    + "|" + s.createdAt
+                    + "|" + s.lastCheckedAt
+                    + "|" + DataStore.enc(s.reachability)
+                    + "|" + s.httpStatus
+                    + "|" + s.latencyMs
+                    + "|" + s.scanScore);
+        }
+        DataStore.writeLines(dataDir.resolve("websites.db"), lines);
+    }
+
+    private void loadFromDisk() {
+        if (dataDir == null) return;
+        int maxNum = 0;
+        for (String line : DataStore.readLines(dataDir.resolve("websites.db"))) {
+            if (line.isBlank()) continue;
+            String[] p = line.split("\\|", 13);
+            if (p.length < 13) continue;
+            try {
+                String siteId = DataStore.dec(p[0]);
+                String owner = DataStore.dec(p[1]);
+                String name = DataStore.dec(p[2]);
+                String url = DataStore.dec(p[3]);
+                String ingestKey = DataStore.dec(p[4]);
+                String alertPhone = DataStore.dec(p[5]);
+                boolean monEnabled = Boolean.parseBoolean(p[6]);
+                long createdAt = Long.parseLong(p[7]);
+                long lastCheckedAt = Long.parseLong(p[8]);
+                String reachability = DataStore.dec(p[9]);
+                int httpStatus = Integer.parseInt(p[10]);
+                long latencyMs = Long.parseLong(p[11]);
+                int scanScore = Integer.parseInt(p[12]);
+
+                MonitoredSite site = createSiteInstance(siteId, owner, name, url, ingestKey, alertPhone, createdAt);
+                site.monitoringEnabled = monEnabled;
+                site.lastCheckedAt = lastCheckedAt;
+                site.reachability = reachability;
+                site.httpStatus = httpStatus;
+                site.latencyMs = latencyMs;
+                site.scanScore = scanScore;
+                sites.put(siteId, site);
+
+                if (siteId.startsWith("site-")) {
+                    try {
+                        maxNum = Math.max(maxNum, Integer.parseInt(siteId.substring(5)));
+                    } catch (NumberFormatException ignored) {
+                        // ignore custom id
+                    }
+                }
+            } catch (Exception ignored) {
+                // skip malformed site entry
+            }
+        }
+        nextId = Math.max(nextId, maxNum + 1);
     }
 
     public static String normalizeAndValidateUrl(String raw) {
@@ -331,7 +489,7 @@ public class WebsiteMonitorService {
         return uri.toString();
     }
 
-    /** Real HTTP security header & availability probe using JDK's HttpClient. */
+    /** Real HTTP security header, cookie flag, TLS certificate, and availability probe using JDK APIs. */
     private static final class HttpSiteProbe implements SiteProbe {
         private final HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
@@ -364,7 +522,10 @@ public class WebsiteMonitorService {
                     findings.add(new SiteFinding(now, time, "SCAN", "HIGH",
                             "Insecure transport (HTTP without TLS)",
                             "Site uses plain http:// instead of https:// — credentials and sessions can be intercepted."));
+                } else {
+                    score = inspectTlsCertificate(url, now, time, findings, score);
                 }
+
                 if (status >= 500) {
                     score -= 30;
                     findings.add(new SiteFinding(now, time, "SCAN", "CRITICAL",
@@ -402,6 +563,24 @@ public class WebsiteMonitorService {
                             "Browser MIME-type sniffing is not explicitly disabled."));
                 }
 
+                for (String cookie : headers.allValues("Set-Cookie")) {
+                    String lower = cookie.toLowerCase();
+                    if (!lower.contains("httponly") || (https && !lower.contains("secure"))) {
+                        score -= 8;
+                        findings.add(new SiteFinding(now, time, "SCAN", "MEDIUM",
+                                "Weak cookie security flags",
+                                "Set-Cookie response is missing HttpOnly or Secure attributes."));
+                        break;
+                    }
+                }
+
+                if (headers.firstValue("X-Powered-By").isPresent()) {
+                    score -= 5;
+                    findings.add(new SiteFinding(now, time, "SCAN", "LOW",
+                            "Technology stack exposed (X-Powered-By)",
+                            "Header reveals '" + headers.firstValue("X-Powered-By").get() + "' to attackers."));
+                }
+
                 score = Math.max(0, Math.min(100, score));
                 return new ScanResult(true, status, latency, https, score, findings, null);
             } catch (Exception e) {
@@ -412,6 +591,41 @@ public class WebsiteMonitorService {
                         "Connection failed: " + err));
                 return new ScanResult(false, 0, latency, https, 20, findings, err);
             }
+        }
+
+        private int inspectTlsCertificate(String urlStr, long now, String time, List<SiteFinding> findings, int score) {
+            HttpsURLConnection conn = null;
+            try {
+                URL u = URI.create(urlStr).toURL();
+                conn = (HttpsURLConnection) u.openConnection();
+                conn.setConnectTimeout(4000);
+                conn.setReadTimeout(4000);
+                conn.setRequestMethod("HEAD");
+                conn.connect();
+                Certificate[] certs = conn.getServerCertificates();
+                if (certs.length > 0 && certs[0] instanceof X509Certificate x509) {
+                    long daysLeft = (x509.getNotAfter().getTime() - now) / (24L * 60 * 60 * 1000L);
+                    if (daysLeft < 0) {
+                        score -= 35;
+                        findings.add(new SiteFinding(now, time, "SCAN", "CRITICAL",
+                                "TLS certificate expired",
+                                "SSL certificate expired " + Math.abs(daysLeft) + " days ago."));
+                    } else if (daysLeft <= 30) {
+                        score -= 15;
+                        findings.add(new SiteFinding(now, time, "SCAN", "HIGH",
+                                "TLS certificate expiring soon (" + daysLeft + " days left)",
+                                "Renew SSL certificate soon (Issuer: " + x509.getIssuerX500Principal().getName() + ")."));
+                    }
+                }
+            } catch (Exception e) {
+                score -= 20;
+                findings.add(new SiteFinding(now, time, "SCAN", "HIGH",
+                        "TLS handshake / certificate warning",
+                        "Could not verify TLS certificate: " + e.getMessage()));
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+            return score;
         }
     }
 }

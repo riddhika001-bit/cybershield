@@ -10,9 +10,13 @@
   let alertFilter = "ALL";
   let toastTimer = null;
   let pollTimerId = null;
+  let sseSource = null;
+  let sseConnected = false;
   let currentUser = null;
   let authMode = "login";
   let selectedSiteId = null;
+  let demoModeEnabled = false;
+  let webhookFormInitialized = false;
 
   // App-level attack simulation state so switching tabs keeps running smoothly
   const sim = {
@@ -230,6 +234,9 @@
       </tr>`).join("");
     }
 
+    demoModeEnabled = Boolean(s.config && s.config.demoMode);
+    applyDemoModeUi();
+
     renderWebsites(s.sites || []);
     if (!currentUser || currentUser.role !== "ADMIN") return;
 
@@ -237,6 +244,21 @@
     renderAlerts(s.alerts);
     renderAdmin(s);
     syncReplayFromState(s.timeline);
+  }
+
+  function applyDemoModeUi() {
+    const isAdmin = currentUser && currentUser.role === "ADMIN";
+    document.querySelectorAll("[data-demo-only='true']").forEach(el => {
+      const adminOk = !el.hasAttribute("data-admin-only") || isAdmin;
+      el.classList.toggle("hidden", !(demoModeEnabled && adminOk));
+    });
+    const pill = $("demo-mode-pill");
+    if (pill) {
+      pill.textContent = demoModeEnabled ? "Mode: DEMO" : "Mode: REAL";
+      pill.className = demoModeEnabled ? "pill pill-btn badge-warn" : "pill pill-btn pill-live";
+    }
+    const authDemoBox = $("auth-demo-box");
+    if (authDemoBox) authDemoBox.classList.toggle("hidden", !demoModeEnabled);
   }
 
   // ---------- Monitored Websites (User + Admin) ----------
@@ -335,6 +357,12 @@
     }
 
     const origin = window.location.origin;
+    $("insp-agent-code").textContent =
+`<script src="${origin}/cybershield-agent.js"
+        data-site="${site.siteId}"
+        data-key="${site.ingestKey}"
+        data-auto="true"></script>`;
+
     $("insp-webhook-code").textContent =
 `POST ${origin}/api/sites/ingest
 Content-Type: application/json
@@ -708,6 +736,7 @@ Content-Type: application/json
     // Config checkboxes
     $("cfg-autolock").checked = Boolean(s.config.autoLock);
     $("cfg-autoblock").checked = Boolean(s.config.autoBlock);
+    $("cfg-demomode").checked = Boolean(s.config.demoMode);
 
     // Rules display
     const c = s.config;
@@ -728,6 +757,40 @@ Content-Type: application/json
     `).join("");
 
     renderTwilio(s.twilio);
+    renderWebhook(s.webhook);
+  }
+
+  function renderWebhook(wh) {
+    if (!wh) return;
+    if (!webhookFormInitialized) {
+      webhookFormInitialized = true;
+      $("webhook-url").value = wh.url || "";
+      $("webhook-min-level").value = wh.minLevel || "MEDIUM";
+      $("webhook-enabled").checked = Boolean(wh.enabled);
+    }
+    const badge = $("webhook-status-badge");
+    if (wh.configured && wh.enabled) {
+      badge.textContent = "ACTIVE";
+      badge.className = "badge badge-ok";
+    } else if (wh.configured) {
+      badge.textContent = "PAUSED";
+      badge.className = "badge badge-warn";
+    } else {
+      badge.textContent = "OFF";
+      badge.className = "badge badge-muted";
+    }
+    const body = $("webhook-history-tbody");
+    if (!wh.history || !wh.history.length) {
+      body.innerHTML = `<tr><td colspan="5" class="muted-small">No outbound webhook deliveries yet.</td></tr>`;
+    } else {
+      body.innerHTML = wh.history.map(r => `<tr>
+        <td class="mono">${esc(r.time)}</td>
+        <td><span class="badge ${r.level === "TEST" ? "badge-info" : levelBadgeClass(r.level)}">${esc(r.level)}</span></td>
+        <td>${esc(r.subject)}</td>
+        <td><span class="badge ${r.status === "SENT" ? "badge-ok" : "badge-danger"}">${esc(r.status)}</span></td>
+        <td class="mono">${esc(r.detail)}</td>
+      </tr>`).join("");
+    }
   }
 
   // ---------- Event Wiring ----------
@@ -874,6 +937,37 @@ Content-Type: application/json
       }
     });
 
+    // Copy JS agent / JSON webhook & 1-click live webhook ping
+    $("copy-agent-btn").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText($("insp-agent-code").textContent);
+        showToast("Copied 1-line script tag!");
+      } catch {
+        showToast("Copy failed — select and copy manually.");
+      }
+    });
+    $("copy-webhook-btn").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText($("insp-webhook-code").textContent);
+        showToast("Copied webhook JSON!");
+      } catch {
+        showToast("Copy failed — select and copy manually.");
+      }
+    });
+    $("site-webhook-ping-btn").addEventListener("click", async () => {
+      if (!selectedSiteId) return;
+      try {
+        const res = await apiPost("/api/sites/webhook-test", {
+          siteId: selectedSiteId,
+          username: "live-visitor",
+          success: false
+        });
+        showToast(`Webhook ingested (${res.event.outcome}, risk ${res.risk}/100)`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
     // Alert level filters
     $("alert-filters").addEventListener("click", (e) => {
       const btn = e.target.closest(".filter-btn");
@@ -998,6 +1092,33 @@ Content-Type: application/json
         showToast(err.message);
       }
     });
+    $("cfg-demomode").addEventListener("change", async (e) => {
+      try {
+        const res = await apiPost("/api/admin/config", { demoMode: e.target.checked });
+        demoModeEnabled = Boolean(res.demoMode);
+        applyDemoModeUi();
+        showToast(demoModeEnabled ? "Optional Demo Mode enabled." : "Switched to Real-World Mode.");
+      } catch (err) {
+        e.target.checked = !e.target.checked;
+        showToast(err.message);
+      }
+    });
+    $("demo-mode-pill").addEventListener("click", async () => {
+      try {
+        const next = !demoModeEnabled;
+        const res = await apiPost("/api/admin/config", { demoMode: next });
+        demoModeEnabled = Boolean(res.demoMode);
+        applyDemoModeUi();
+        if (!demoModeEnabled) {
+          const activeTab = document.querySelector(".tab.active");
+          if (activeTab && activeTab.dataset.demoOnly === "true") activateTab("dashboard");
+        }
+        showToast(demoModeEnabled ? "Demo Mode ON (Presentation tools visible)." : "Real-World Mode ON.");
+        await refreshState();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
 
     // Reset button in Admin tab
     $("admin-reset-btn").addEventListener("click", async () => {
@@ -1059,6 +1180,37 @@ Content-Type: application/json
         await refreshState();
       }
     });
+
+    // Outbound webhook config & test
+    $("webhook-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const res = await apiPost("/api/admin/webhook/config", {
+          webhookUrl: $("webhook-url").value.trim(),
+          minLevel: $("webhook-min-level").value,
+          enabled: $("webhook-enabled").checked
+        });
+        webhookFormInitialized = false;
+        $("webhook-feedback").textContent = res.message;
+        showToast(res.message);
+        await refreshState();
+      } catch (err) {
+        $("webhook-feedback").textContent = err.message;
+      }
+    });
+    $("webhook-test-btn").addEventListener("click", async () => {
+      $("webhook-feedback").textContent = "Sending test webhook...";
+      try {
+        const res = await apiPost("/api/admin/webhook/test");
+        $("webhook-feedback").textContent = res.message;
+        showToast(res.message);
+        await refreshState();
+      } catch (err) {
+        $("webhook-feedback").textContent = err.message;
+        showToast(err.message);
+        await refreshState();
+      }
+    });
   }
 
   // ---------- Auth Screen ----------
@@ -1090,6 +1242,7 @@ Content-Type: application/json
     document.querySelectorAll("[data-admin-only='true']").forEach(el => {
       el.classList.toggle("hidden", !isAdmin);
     });
+    applyDemoModeUi();
     $("websites-tab-label").textContent = isAdmin ? "All User Websites" : "My Websites";
     $("sites-portal-title").textContent = isAdmin
       ? "Monitored Websites Across All Users"
@@ -1108,11 +1261,42 @@ Content-Type: application/json
     $("cfg-autoblock").disabled = !isAdmin;
     $("admin-reset-btn").disabled = !isAdmin;
     $("twilio-test-btn").disabled = !isAdmin;
+    $("webhook-test-btn").disabled = !isAdmin;
     document.querySelector("#block-ip-form button[type='submit']").disabled = !isAdmin;
     document.querySelector("#twilio-form button[type='submit']").disabled = !isAdmin;
+    document.querySelector("#webhook-form button[type='submit']").disabled = !isAdmin;
+  }
+
+  function disconnectSse() {
+    if (sseSource) {
+      sseSource.close();
+      sseSource = null;
+    }
+    sseConnected = false;
+  }
+
+  function connectSse() {
+    disconnectSse();
+    if (typeof EventSource === "undefined") return;
+    sseSource = new EventSource("/api/stream");
+    sseSource.addEventListener("state", (e) => {
+      sseConnected = true;
+      const pill = $("conn-pill");
+      pill.className = "pill pill-live";
+      pill.innerHTML = `<span class="dot"></span> LIVE · SSE`;
+      try {
+        renderState(JSON.parse(e.data));
+      } catch {
+        // ignore malformed frame
+      }
+    });
+    sseSource.onerror = () => {
+      sseConnected = false;
+    };
   }
 
   function exitToLogin(msg) {
+    disconnectSse();
     clearInterval(pollTimerId);
     pollTimerId = null;
     stopSimulation("Signed out.");
@@ -1121,6 +1305,7 @@ Content-Type: application/json
     latestState = null;
     adminInitialized = false;
     twilioFormInitialized = false;
+    webhookFormInitialized = false;
     $("app-shell").classList.add("hidden");
     $("auth-screen").classList.remove("hidden");
     if (msg) showAuthError(msg);
@@ -1140,8 +1325,11 @@ Content-Type: application/json
       showToast("Failed to load attack scenarios.");
     }
     await refreshState();
+    connectSse();
     clearInterval(pollTimerId);
-    pollTimerId = setInterval(refreshState, POLL_MS);
+    pollTimerId = setInterval(() => {
+      if (!sseConnected) refreshState();
+    }, POLL_MS);
   }
 
   function initAuthUi() {
@@ -1188,7 +1376,7 @@ Content-Type: application/json
       const state = await apiGet("/api/state");
       const pill = $("conn-pill");
       pill.className = "pill pill-live";
-      pill.innerHTML = `<span class="dot"></span> LIVE`;
+      pill.innerHTML = sseConnected ? `<span class="dot"></span> LIVE · SSE` : `<span class="dot"></span> LIVE`;
       renderState(state);
     } catch {
       if (!currentUser) return;
@@ -1204,6 +1392,8 @@ Content-Type: application/json
     initAuthUi();
     try {
       const me = await fetch("/api/auth/me", { cache: "no-store" }).then(r => r.json());
+      demoModeEnabled = Boolean(me && me.demoMode);
+      applyDemoModeUi();
       if (me && me.authenticated && me.user) {
         await enterDashboard(me.user);
         return;

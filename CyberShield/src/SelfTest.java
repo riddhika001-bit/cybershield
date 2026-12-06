@@ -9,11 +9,14 @@ import service.AuthService;
 import service.DashboardAuthService;
 import service.PasswordUtil;
 import service.TwilioNotifier;
+import service.WebhookNotifier;
 import service.WebsiteMonitorService;
 import simulation.AttackSimulator;
 import simulation.AttackSimulator.Scenario;
 import web.JsonUtil;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +47,8 @@ public class SelfTest {
         saltedPasswordHashingWorks();
         dashboardAuthSessionAndRbac();
         websiteMonitorIsolationScanAndIngest();
+        persistenceSurvivesRestart();
+        scanFindingsDeduplicateAndWebhookNotifies();
 
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
@@ -247,6 +252,82 @@ public class SelfTest {
         check("external webhook ingest detects BRUTE_FORCE on user website",
                 hasAlert(s1.siteAuth, ThreatType.BRUTE_FORCE));
         check("other user's website remains clean", s2.siteAuth.getAlerts().isEmpty());
+    }
+
+    static void persistenceSurvivesRestart() {
+        try {
+            Path tmpDir = Files.createTempDirectory("cybershield-test-");
+            DashboardAuthService dash1 = new DashboardAuthService(tmpDir);
+            dash1.register("realuser", "RealPass@1");
+            dash1.changePassword("realuser", "RealPass@1", "RealPass@2");
+
+            AuthService auth1 = new AuthService(tmpDir);
+            check("demoMode defaults to false (Real Mode)", !auth1.getConfig().demoMode);
+            auth1.blockIp("198.51.100.77", "Real abuse");
+            auth1.getConfig().demoMode = true;
+            auth1.saveConfig();
+
+            WebsiteMonitorService mon1 = new WebsiteMonitorService(url -> new WebsiteMonitorService.ScanResult(
+                    true, 200, 30, true, 95, List.of(), null), tmpDir);
+            WebsiteMonitorService.MonitoredSite added = mon1.addSite("realuser", "Real Site", "https://real.example.com", "+919876543210");
+            mon1.scanSite(added.siteId, "realuser", false);
+
+            // Simulate server restart by loading fresh service instances from same tmpDir
+            DashboardAuthService dash2 = new DashboardAuthService(tmpDir);
+            check("registered user and changed password persist across restart",
+                    dash2.login("realuser", "RealPass@2", T0).ok());
+
+            AuthService auth2 = new AuthService(tmpDir);
+            check("blocked IP and config persist across restart",
+                    auth2.isBlocked("198.51.100.77") && auth2.getConfig().demoMode);
+
+            WebsiteMonitorService mon2 = new WebsiteMonitorService(url -> new WebsiteMonitorService.ScanResult(
+                    true, 200, 30, true, 95, List.of(), null), tmpDir);
+            check("monitored websites and alertPhone persist across restart",
+                    mon2.sitesForUser("realuser").size() == 1
+                            && "+919876543210".equals(mon2.sitesForUser("realuser").get(0).alertPhone));
+        } catch (Exception e) {
+            check("persistence test failed: " + e.getMessage(), false);
+        }
+    }
+
+    static void scanFindingsDeduplicateAndWebhookNotifies() {
+        WebsiteMonitorService monitor = new WebsiteMonitorService(url -> new WebsiteMonitorService.ScanResult(
+                true, 200, 25, true, 75,
+                List.of(new WebsiteMonitorService.SiteFinding(
+                        T0, "12:00:00", "SCAN", "HIGH", "TLS cert expiring soon", "20 days left")),
+                null
+        ));
+        WebsiteMonitorService.MonitoredSite site = monitor.addSite("admin", "Test", "https://test.example.com");
+        monitor.scanSite(site.siteId, "admin", true);
+        monitor.scanSite(site.siteId, "admin", true);
+        monitor.scanSite(site.siteId, "admin", true);
+        check("repeated identical scan does not duplicate threatFeed entries", site.threatFeed.size() == 1);
+
+        List<String> payloads = new ArrayList<>();
+        CountDownLatch latch = new CountDownLatch(1);
+        WebhookNotifier wh = new WebhookNotifier((url, json) -> {
+            payloads.add(json);
+            latch.countDown();
+            return 200;
+        });
+        wh.configure("https://hooks.example.com/test", true, ThreatLevel.HIGH);
+
+        ThreatAlert low = new ThreatAlert(T0, ThreatType.SUSPICIOUS_SUCCESS, ThreatLevel.LOW, "Account x", 20, "low", List.of());
+        wh.notifyAsync(low);
+        ThreatAlert high = new ThreatAlert(T0, ThreatType.BRUTE_FORCE, ThreatLevel.HIGH, "Account admin", 80, "5 failures", List.of());
+        high.setAction("Locked 30s");
+        wh.notifyAsync(high, "MySite");
+
+        boolean fired = false;
+        try {
+            fired = latch.await(2, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        check("outbound webhook fires only on >= minLevel", fired && payloads.size() == 1);
+        check("outbound webhook payload contains THREAT_ALERT and site source",
+                !payloads.isEmpty() && payloads.get(0).contains("THREAT_ALERT") && payloads.get(0).contains("MySite"));
     }
 
     // ------------------------------------------------------------------

@@ -3,6 +3,8 @@
 *.env
 *.local.properties
 twilio.local.properties
+data/
+CyberShield/data/
 .vscode/
 CyberShield/.vscode/
 CyberShield/bin/

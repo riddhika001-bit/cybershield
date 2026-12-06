@@ -10,8 +10,10 @@ import model.TimelineEntry;
 import service.AuthService;
 import service.BlocklistService;
 import service.DashboardAuthService;
+import service.DataStore;
 import service.SecurityConfig;
 import service.TwilioNotifier;
+import service.WebhookNotifier;
 import service.WebsiteMonitorService;
 import service.WebsiteMonitorService.MonitoredSite;
 import service.WebsiteMonitorService.SiteFinding;
@@ -35,7 +37,13 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Localhost HTTP server exposing CyberShield's AuthService and AttackSimulator
@@ -49,18 +57,62 @@ public class WebMain {
     private static final DateTimeFormatter TIME_FMT =
             DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault());
 
-    private final AuthService auth = new AuthService();
-    private final DashboardAuthService dashboardAuth = new DashboardAuthService();
+    private final AuthService auth;
+    private final DashboardAuthService dashboardAuth;
     private final AttackSimulator simulator = new AttackSimulator();
     private final TwilioNotifier twilio = TwilioNotifier.fromEnvironment();
-    private final WebsiteMonitorService siteMonitor = new WebsiteMonitorService();
+    private final WebhookNotifier webhook;
+    private final WebsiteMonitorService siteMonitor;
     private final Path webRoot;
 
+    private static final class SseClient {
+        final OutputStream os;
+        final DashboardAuthService.Session session;
+        final CountDownLatch closed = new CountDownLatch(1);
+
+        SseClient(OutputStream os, DashboardAuthService.Session session) {
+            this.os = os;
+            this.session = session;
+        }
+    }
+
+    private final List<SseClient> sseClients = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean sseDirty = new AtomicBoolean(false);
+    private final ExecutorService sseDispatcher = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "cybershield-sse-push");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ScheduledExecutorService sseHeartbeat = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "cybershield-sse-ping");
+        t.setDaemon(true);
+        return t;
+    });
+
     public WebMain(Path webRoot) {
+        this(webRoot, DataStore.resolveDefaultDataDir());
+    }
+
+    public WebMain(Path webRoot, Path dataDir) {
         this.webRoot = webRoot;
+        this.auth = new AuthService(dataDir);
+        this.dashboardAuth = new DashboardAuthService(dataDir);
+        this.webhook = new WebhookNotifier(dataDir);
+        this.siteMonitor = new WebsiteMonitorService(dataDir);
+
         this.auth.addAlertListener(twilio::notifyAsync);
-        this.siteMonitor.addGlobalAlertListener(twilio::notifyAsync);
+        this.auth.addAlertListener(webhook::notifyAsync);
+        this.auth.addChangeListener(this::triggerSseBroadcast);
+
+        this.siteMonitor.addGlobalAlertListener((alert, phone) -> {
+            twilio.notifyAsync(alert, phone);
+            webhook.notifyAsync(alert, alert.getSubject());
+        });
+        this.siteMonitor.addChangeListener(this::triggerSseBroadcast);
+        this.webhook.addChangeListener(this::triggerSseBroadcast);
+
         this.siteMonitor.startPeriodicMonitoring(60);
+        this.sseHeartbeat.scheduleAtFixedRate(this::sendSseHeartbeats, 15, 15, TimeUnit.SECONDS);
     }
 
     public static void main(String[] args) throws IOException {
@@ -83,8 +135,10 @@ public class WebMain {
         server.createContext("/api/auth/me", this::handleAuthMe);
         server.createContext("/api/auth/login", this::handleAuthLogin);
         server.createContext("/api/auth/register", this::handleAuthRegister);
+        server.createContext("/api/auth/password", this::handleAuthPassword);
         server.createContext("/api/auth/logout", this::handleAuthLogout);
         server.createContext("/api/state", this::handleState);
+        server.createContext("/api/stream", this::handleStream);
         server.createContext("/api/scenarios", this::handleScenarios);
         server.createContext("/api/login", this::handleLogin);
         server.createContext("/api/simulate/instant", this::handleSimulateInstant);
@@ -94,16 +148,19 @@ public class WebMain {
         server.createContext("/api/admin/config", this::handleConfig);
         server.createContext("/api/admin/twilio/config", this::handleTwilioConfig);
         server.createContext("/api/admin/twilio/test", this::handleTwilioTest);
+        server.createContext("/api/admin/webhook/config", this::handleWebhookConfig);
+        server.createContext("/api/admin/webhook/test", this::handleWebhookTest);
         server.createContext("/api/admin/reset", this::handleReset);
         server.createContext("/api/sites/add", this::handleSiteAdd);
         server.createContext("/api/sites/scan", this::handleSiteScan);
         server.createContext("/api/sites/toggle", this::handleSiteToggle);
         server.createContext("/api/sites/delete", this::handleSiteDelete);
         server.createContext("/api/sites/simulate", this::handleSiteSimulate);
+        server.createContext("/api/sites/webhook-test", this::handleSiteWebhookTest);
         server.createContext("/api/sites/ingest", this::handleSiteIngest);
         server.createContext("/", this::handleStatic);
 
-        server.setExecutor(Executors.newFixedThreadPool(4));
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         server.start();
 
         String url = "http://localhost:" + port;
@@ -129,12 +186,13 @@ public class WebMain {
 
     private void handleAuthMe(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "GET")) return;
+        boolean demoMode = auth.getConfig().demoMode;
         DashboardAuthService.Session session = dashboardAuth.authenticate(extractSessionToken(ex), System.currentTimeMillis());
         if (session == null) {
-            sendJson(ex, 200, "{\"authenticated\":false}");
+            sendJson(ex, 200, "{\"authenticated\":false,\"demoMode\":" + demoMode + "}");
             return;
         }
-        sendJson(ex, 200, "{\"authenticated\":true,\"user\":{"
+        sendJson(ex, 200, "{\"authenticated\":true,\"demoMode\":" + demoMode + ",\"user\":{"
                 + "\"username\":" + JsonUtil.escape(session.username()) + ","
                 + "\"role\":" + JsonUtil.escape(session.role().name()) + "}}");
     }
@@ -144,9 +202,19 @@ public class WebMain {
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
+        String clientIp = extractClientIp(ex);
+        long now = System.currentTimeMillis();
+        if (auth.isBlocked(clientIp)) {
+            auth.recordExternalAttempt(JsonUtil.str(body, "username"), clientIp, false, now);
+            sendJson(ex, 403, errorJson("Access denied: IP " + clientIp + " is blocked due to suspicious activity."));
+            return;
+        }
+
         String username = JsonUtil.str(body, "username");
         String password = JsonUtil.str(body, "password");
-        DashboardAuthService.LoginOutcome out = dashboardAuth.login(username, password, System.currentTimeMillis());
+        DashboardAuthService.LoginOutcome out = dashboardAuth.login(username, password, now);
+        auth.recordExternalAttempt(username, clientIp, out.ok(), now);
+
         if (!out.ok()) {
             sendJson(ex, 401, errorJson(out.message()));
             return;
@@ -156,6 +224,21 @@ public class WebMain {
         sendJson(ex, 200, "{\"ok\":true,\"message\":" + JsonUtil.escape(out.message()) + ","
                 + "\"user\":{\"username\":" + JsonUtil.escape(s.username()) + ",\"role\":" + JsonUtil.escape(s.role().name()) + "},"
                 + "\"token\":" + JsonUtil.escape(s.token()) + "}");
+    }
+
+    private void handleAuthPassword(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        DashboardAuthService.Session session = requireSession(ex);
+        if (session == null) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String currentPassword = JsonUtil.str(body, "currentPassword");
+        String newPassword = JsonUtil.str(body, "newPassword");
+        DashboardAuthService.PasswordChangeOutcome out =
+                dashboardAuth.changePassword(session.username(), currentPassword, newPassword);
+        sendJson(ex, out.ok() ? 200 : 400,
+                "{\"ok\":" + out.ok() + ",\"message\":" + JsonUtil.escape(out.message()) + "}");
     }
 
     private void handleAuthRegister(HttpExchange ex) throws IOException {
@@ -196,6 +279,84 @@ public class WebMain {
         sendJson(ex, 200, buildStateJson(session));
     }
 
+    /** Real-time Server-Sent Events stream pushing state immediately on every login/webhook/scan change. */
+    private void handleStream(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "GET")) return;
+        DashboardAuthService.Session session = requireSession(ex);
+        if (session == null) return;
+
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-cache");
+        ex.getResponseHeaders().set("Connection", "keep-alive");
+        ex.sendResponseHeaders(200, 0);
+
+        OutputStream os = ex.getResponseBody();
+        SseClient client = new SseClient(os, session);
+        sseClients.add(client);
+        try {
+            writeSseFrame(client, "state", buildStateJson(session));
+            client.closed.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException ignored) {
+            // client disconnected
+        } finally {
+            sseClients.remove(client);
+            client.closed.countDown();
+            try { os.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    private void triggerSseBroadcast() {
+        if (sseClients.isEmpty()) return;
+        if (sseDirty.compareAndSet(false, true)) {
+            sseDispatcher.submit(() -> {
+                try {
+                    Thread.sleep(35); // coalesce burst updates (e.g. multi-attempt attack)
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                sseDirty.set(false);
+                long now = System.currentTimeMillis();
+                for (SseClient c : sseClients) {
+                    if (dashboardAuth.authenticate(c.session.token(), now) == null) {
+                        c.closed.countDown();
+                        sseClients.remove(c);
+                        continue;
+                    }
+                    try {
+                        writeSseFrame(c, "state", buildStateJson(c.session));
+                    } catch (IOException e) {
+                        c.closed.countDown();
+                        sseClients.remove(c);
+                    }
+                }
+            });
+        }
+    }
+
+    private void sendSseHeartbeats() {
+        for (SseClient c : sseClients) {
+            try {
+                synchronized (c.os) {
+                    c.os.write(": ping\n\n".getBytes(StandardCharsets.UTF_8));
+                    c.os.flush();
+                }
+            } catch (IOException e) {
+                c.closed.countDown();
+                sseClients.remove(c);
+            }
+        }
+    }
+
+    private static void writeSseFrame(SseClient c, String event, String data) throws IOException {
+        byte[] payload = ("event: " + event + "\ndata: " + data + "\n\n").getBytes(StandardCharsets.UTF_8);
+        synchronized (c.os) {
+            c.os.write(payload);
+            c.os.flush();
+        }
+    }
+
     private void handleScenarios(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "GET")) return;
         if (requireSession(ex) == null) return;
@@ -227,6 +388,10 @@ public class WebMain {
     private void handleLogin(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
         if (requireAdmin(ex) == null) return;
+        if (!auth.getConfig().demoMode) {
+            sendJson(ex, 400, errorJson("Enable Optional Demo Mode to run simulated login tests."));
+            return;
+        }
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
@@ -250,6 +415,10 @@ public class WebMain {
     private void handleSimulateInstant(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
         if (requireAdmin(ex) == null) return;
+        if (!auth.getConfig().demoMode) {
+            sendJson(ex, 400, errorJson("Enable Optional Demo Mode to run presentation attack simulations."));
+            return;
+        }
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
@@ -333,10 +502,13 @@ public class WebMain {
             SecurityConfig cfg = auth.getConfig();
             Boolean autoLock = JsonUtil.bool(body, "autoLock");
             Boolean autoBlock = JsonUtil.bool(body, "autoBlock");
+            Boolean demoMode = JsonUtil.bool(body, "demoMode");
             if (autoLock != null) cfg.autoLock = autoLock;
             if (autoBlock != null) cfg.autoBlock = autoBlock;
+            if (demoMode != null) cfg.demoMode = demoMode;
+            auth.saveConfig();
         }
-        sendJson(ex, 200, "{\"ok\":true,\"message\":\"Configuration updated.\"}");
+        sendJson(ex, 200, "{\"ok\":true,\"demoMode\":" + auth.getConfig().demoMode + ",\"message\":\"Configuration updated.\"}");
     }
 
     private void handleReset(HttpExchange ex) throws IOException {
@@ -397,6 +569,52 @@ public class WebMain {
         };
         sendJson(ex, ok ? 200 : 400,
                 "{\"ok\":" + ok + ",\"message\":" + JsonUtil.escape(msg) + ",\"record\":" + deliveryRecordJson(rec) + "}");
+    }
+
+    private void handleWebhookConfig(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        if (requireAdmin(ex) == null) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String url = JsonUtil.str(body, "webhookUrl");
+        Boolean enabled = JsonUtil.bool(body, "enabled");
+        String minLevelRaw = JsonUtil.str(body, "minLevel").trim().toUpperCase();
+        WebhookNotifier.Snapshot prev = webhook.snapshot();
+        ThreatLevel minLevel = prev.minLevel();
+        if (!minLevelRaw.isEmpty()) {
+            try {
+                minLevel = ThreatLevel.valueOf(minLevelRaw);
+            } catch (IllegalArgumentException e) {
+                sendJson(ex, 400, errorJson("Invalid ThreatLevel: " + minLevelRaw));
+                return;
+            }
+        }
+        try {
+            webhook.configure(
+                    body.containsKey("webhookUrl") ? url : prev.webhookUrl(),
+                    enabled != null ? enabled : prev.enabled(),
+                    minLevel
+            );
+            WebhookNotifier.Snapshot updated = webhook.snapshot();
+            String msg = updated.isConfigured()
+                    ? "Outbound webhook saved (" + (updated.enabled() ? "enabled" : "paused") + ")."
+                    : "Outbound webhook URL cleared.";
+            sendJson(ex, 200, "{\"ok\":true,\"message\":" + JsonUtil.escape(msg) + "}");
+        } catch (IllegalArgumentException e) {
+            sendJson(ex, 400, errorJson(e.getMessage()));
+        }
+    }
+
+    private void handleWebhookTest(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        if (requireAdmin(ex) == null) return;
+        WebhookNotifier.DeliveryRecord rec = webhook.sendTestWebhook();
+        boolean ok = "SENT".equals(rec.status());
+        String msg = ok
+                ? "Webhook test delivered (" + rec.detail() + ")."
+                : "Webhook test failed: " + rec.detail();
+        sendJson(ex, ok ? 200 : 400, "{\"ok\":" + ok + ",\"message\":" + JsonUtil.escape(msg) + "}");
     }
 
     // =====================================================================
@@ -488,6 +706,10 @@ public class WebMain {
         if (!requireMethod(ex, "POST")) return;
         DashboardAuthService.Session session = requireSession(ex);
         if (session == null) return;
+        if (!auth.getConfig().demoMode) {
+            sendJson(ex, 400, errorJson("Enable Optional Demo Mode to run simulated attacks on a website."));
+            return;
+        }
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
@@ -514,8 +736,45 @@ public class WebMain {
         }
     }
 
-    /** External website webhook: authenticates with siteId + ingestKey so future live traffic is monitored. */
+    /** 1-click live webhook verification from inside the Website Inspector. */
+    private void handleSiteWebhookTest(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        DashboardAuthService.Session session = requireSession(ex);
+        if (session == null) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String siteId = JsonUtil.str(body, "siteId").trim();
+        String username = JsonUtil.str(body, "username").trim();
+        if (username.isEmpty()) username = "webhook-probe";
+        Boolean success = JsonUtil.bool(body, "success");
+        String ip = JsonUtil.str(body, "ip").trim();
+        if (ip.isEmpty()) ip = extractClientIp(ex);
+        boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
+
+        try {
+            MonitoredSite site = siteMonitor.getSite(siteId, session.username(), isAdmin);
+            LoginResult res = siteMonitor.ingestExternalAttempt(
+                    site.siteId, site.ingestKey, username, null,
+                    success != null && success, ip, System.currentTimeMillis());
+            sendJson(ex, 200, loginResultJson(res));
+        } catch (SecurityException e) {
+            sendJson(ex, 403, errorJson(e.getMessage()));
+        } catch (IllegalArgumentException e) {
+            sendJson(ex, 404, errorJson(e.getMessage()));
+        }
+    }
+
+    /** External website webhook: supports CORS + authenticates via siteId + ingestKey. */
     private void handleSiteIngest(HttpExchange ex) throws IOException {
+        ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+        ex.getResponseHeaders().set("Access-Control-Allow-Methods", "POST, OPTIONS");
+        ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+        if ("OPTIONS".equalsIgnoreCase(ex.getRequestMethod())) {
+            ex.sendResponseHeaders(204, -1);
+            ex.close();
+            return;
+        }
         if (!requireMethod(ex, "POST")) return;
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
@@ -526,6 +785,7 @@ public class WebMain {
         String password = body.containsKey("password") ? JsonUtil.str(body, "password") : null;
         Boolean success = JsonUtil.bool(body, "success");
         String ip = JsonUtil.str(body, "ip").trim();
+        if (ip.isEmpty()) ip = extractClientIp(ex);
 
         if (username.isEmpty()) {
             sendJson(ex, 400, errorJson("username is required."));
@@ -566,6 +826,9 @@ public class WebMain {
         byte[] data = Files.readAllBytes(target);
         ex.getResponseHeaders().set("Content-Type", contentType(rel));
         ex.getResponseHeaders().set("Cache-Control", "no-store");
+        if ("cybershield-agent.js".equals(rel)) {
+            ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+        }
         ex.sendResponseHeaders(200, data.length);
         try (OutputStream os = ex.getResponseBody()) {
             os.write(data);
@@ -724,6 +987,7 @@ public class WebMain {
               .append("\"lockDurationSec\":").append(cfg.lockDurationMs / 1000).append(',')
               .append("\"autoLock\":").append(cfg.autoLock).append(',')
               .append("\"autoBlock\":").append(cfg.autoBlock).append(',')
+              .append("\"demoMode\":").append(cfg.demoMode).append(',')
               .append("\"summary\":").append(JsonUtil.escape(cfg.summary()))
               .append("},");
 
@@ -747,8 +1011,30 @@ public class WebMain {
                     sb.append(deliveryRecordJson(twHistory.get(i)));
                 }
                 sb.append("]},");
+
+                WebhookNotifier.Snapshot wh = webhook.snapshot();
+                List<WebhookNotifier.DeliveryRecord> whHist = webhook.getHistory();
+                sb.append("\"webhook\":{")
+                  .append("\"configured\":").append(wh.isConfigured()).append(',')
+                  .append("\"enabled\":").append(wh.enabled()).append(',')
+                  .append("\"url\":").append(JsonUtil.escape(wh.webhookUrl())).append(',')
+                  .append("\"minLevel\":").append(JsonUtil.escape(wh.minLevel().name())).append(',')
+                  .append("\"history\":[");
+                for (int i = 0; i < whHist.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    WebhookNotifier.DeliveryRecord r = whHist.get(i);
+                    sb.append('{')
+                      .append("\"time\":").append(JsonUtil.escape(r.time())).append(',')
+                      .append("\"level\":").append(JsonUtil.escape(r.level())).append(',')
+                      .append("\"subject\":").append(JsonUtil.escape(r.subject())).append(',')
+                      .append("\"url\":").append(JsonUtil.escape(r.url())).append(',')
+                      .append("\"status\":").append(JsonUtil.escape(r.status())).append(',')
+                      .append("\"detail\":").append(JsonUtil.escape(r.detail()))
+                      .append('}');
+                }
+                sb.append("]},");
             } else {
-                sb.append("\"twilio\":null,");
+                sb.append("\"twilio\":null,\"webhook\":null,");
             }
 
             // monitored websites: USER sees only theirs; ADMIN sees ALL users' websites
@@ -955,6 +1241,16 @@ public class WebMain {
             }
         }
         return null;
+    }
+
+    private static String extractClientIp(HttpExchange ex) {
+        String forwarded = ex.getRequestHeaders().getFirst("X-Forwarded-For");
+        String raw = (forwarded != null && !forwarded.isBlank())
+                ? forwarded.split(",")[0].trim()
+                : (ex.getRemoteAddress() != null && ex.getRemoteAddress().getAddress() != null
+                        ? ex.getRemoteAddress().getAddress().getHostAddress() : "127.0.0.1");
+        if ("0:0:0:0:0:0:0:1".equals(raw) || "::1".equals(raw)) return "127.0.0.1";
+        return raw;
     }
 
     private static void setSessionCookie(HttpExchange ex, String token, int maxAgeSec) {

@@ -38,16 +38,29 @@ Or `CyberShield\run.bat test` / `./CyberShield/run.sh test`.
 
 ---
 
+## Real-World Mode (Default) vs. Optional Demo Mode
+
+CyberShield runs in **Real-World Mode (`demoMode = false`)** by default with local file persistence (`CyberShield/data/`, gitignored):
+
+- **Real-World Mode (Default):**
+  - **True Real-Time Updates (SSE):** Dashboard subscribes to `GET /api/stream` (Server-Sent Events) on Java 21 virtual threads — incoming webhooks, threat alerts, and scans push to the UI instantaneously.
+  - Persists registered users, salted SHA-256 password hashes, monitored websites, TLS/security-header scan findings, IP blocklists, login events, and threat alerts across restarts.
+  - Real login attempts on CyberShield itself (`/api/auth/login`) and live external website webhooks (`POST /api/sites/ingest` with CORS, or `<script src=".../cybershield-agent.js">`) feed real client IPs into the DSA sliding-window engine.
+  - **Outbound Threat Webhooks:** Configure an external Slack / Discord / n8n / custom HTTP endpoint in **Admin & Rules** to receive real-time JSON `THREAT_ALERT` payloads.
+  - Website scanner checks live reachability, HTTPS/TLS certificate validity & expiry days, security headers (`HSTS`, `CSP`, `X-Frame-Options`, `X-Content-Type-Options`), cookie flags (`HttpOnly`/`Secure`), and stack leakage (`X-Powered-By`).
+- **Optional Demo Mode (Presentation):**
+  - Admin can toggle **`Mode: REAL` -> `Mode: DEMO`** in the topbar (or in **Admin & Rules**) during demos/vivas to reveal **Attack Simulation**, **Manual Login Simulator**, per-website attack testing, and quick demo sign-in helpers.
+
 ## Localhost Dashboard Features (`http://localhost:8080`)
 
 | Tab | What it does |
 |---|---|
-| **Dashboard** | Live Security Health Score gauge (`0–100`), explainable penalty breakdown (*Why This Score?*), 7 telemetry KPIs, Accounts table with live lock countdowns, Suspicious IPs table, and Live Login Events feed |
-| **Attack Simulation** | Run any of 6 scripted attack scenarios step-by-step (with adjustable delay slider) or *Run Instantly* |
+| **Dashboard** | Live Security Health Score gauge (`0–100`), explainable penalty breakdown (*Why This Score?*), 7 telemetry KPIs, Accounts table, Suspicious IPs table, Live Login Events feed, and All Monitored User Websites overview |
+| **My Websites / All User Websites** | Add real website URLs, run TLS/header/cookie scans, enable 60s continuous background monitoring, connect live websites via `POST /api/sites/ingest`, and route threat alerts to an optional phone number |
 | **Threat Alerts** | Filter alerts by severity (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) and inspect *Why it was flagged*, *Automatic response*, and *Sliding-window evidence* |
-| **Attack Replay** | Play/pause chronological attack timeline (`0.5x`–`4x`) or scrub with the timeline slider |
-| **Manual Login** | Test valid/invalid logins from preset or custom IPv4 addresses with 1-click demo credential fill |
-| **Admin & Rules** | Manage the IPv4 blocklist, manually unlock accounts, toggle `autoLock` / `autoBlock`, configure **Twilio SMS / WhatsApp alerts**, view `SecurityConfig` rules, or reset system state |
+| **Attack Replay** | Play/pause chronological timeline (`0.5x`–`4x`) or scrub with the timeline slider |
+| **Admin & Rules** | Manage the IPv4 blocklist, unlock accounts, toggle `autoLock` / `autoBlock` / optional `demoMode`, manage Twilio Alert Center, or reset system state |
+| **Attack Simulation & Manual Login** | *(Visible when Optional Demo Mode is ON)* Run 6 scripted attack scenarios or manual test logins for presentations |
 
 ---
 

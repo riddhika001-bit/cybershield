@@ -1,13 +1,18 @@
 package service;
 
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
  * Manages authentication, salted password hashes, role-based access control (ADMIN / USER),
  * brute-force lockout, and HTTP session tokens for the CyberShield web dashboard.
+ * When initialized with a data directory, user accounts persist across restarts.
  */
 public class DashboardAuthService {
 
@@ -17,6 +22,7 @@ public class DashboardAuthService {
     public record Session(String token, String username, Role role, long expiresAt) {}
     public record LoginOutcome(boolean ok, String message, Session session) {}
     public record RegisterOutcome(boolean ok, String message, DashboardUser user) {}
+    public record PasswordChangeOutcome(boolean ok, String message) {}
 
     private static final long SESSION_TTL_MS = 12 * 60 * 60 * 1000L;
     private static final int MAX_FAILED_ATTEMPTS = 5;
@@ -26,8 +32,8 @@ public class DashboardAuthService {
     private static final class AccountRecord {
         final String username;
         final Role role;
-        final byte[] salt;
-        final byte[] hash;
+        byte[] salt;
+        byte[] hash;
         int failedAttempts = 0;
         long lockedUntil = 0;
 
@@ -37,22 +43,40 @@ public class DashboardAuthService {
             this.salt = PasswordUtil.newSalt();
             this.hash = PasswordUtil.hash(password, this.salt);
         }
+
+        AccountRecord(String username, Role role, byte[] salt, byte[] hash) {
+            this.username = username;
+            this.role = role;
+            this.salt = salt;
+            this.hash = hash;
+        }
     }
 
+    private final Path usersFile;
     private final Map<String, AccountRecord> accounts = new LinkedHashMap<>();
     private final Map<String, Session> sessions = new HashMap<>();
 
     public DashboardAuthService() {
-        String customAdmin = System.getenv("CYBERSHIELD_ADMIN_USER");
-        String customPass = System.getenv("CYBERSHIELD_ADMIN_PASS");
-        if (customAdmin != null && !customAdmin.isBlank() && customPass != null && !customPass.isBlank()) {
-            seed(customAdmin.trim().toLowerCase(), Role.ADMIN, customPass);
+        this(null);
+    }
+
+    public DashboardAuthService(Path dataDir) {
+        this.usersFile = dataDir == null ? null : dataDir.resolve("users.db");
+        loadFromDisk();
+
+        if (accounts.isEmpty()) {
+            String customAdmin = System.getenv("CYBERSHIELD_ADMIN_USER");
+            String customPass = System.getenv("CYBERSHIELD_ADMIN_PASS");
+            if (customAdmin != null && !customAdmin.isBlank() && customPass != null && !customPass.isBlank()) {
+                seed(customAdmin.trim().toLowerCase(), Role.ADMIN, customPass);
+            }
+            seed("admin", Role.ADMIN, AuthService.DEMO_USERS.get("admin"));
+            seed("riddhika", Role.ADMIN, AuthService.DEMO_USERS.get("riddhika"));
+            seed("vivek", Role.USER, AuthService.DEMO_USERS.get("vivek"));
+            seed("guest", Role.USER, AuthService.DEMO_USERS.get("guest"));
+            seed("john", Role.USER, AuthService.DEMO_USERS.get("john"));
+            saveToDisk();
         }
-        seed("admin", Role.ADMIN, AuthService.DEMO_USERS.get("admin"));
-        seed("riddhika", Role.ADMIN, AuthService.DEMO_USERS.get("riddhika"));
-        seed("vivek", Role.USER, AuthService.DEMO_USERS.get("vivek"));
-        seed("guest", Role.USER, AuthService.DEMO_USERS.get("guest"));
-        seed("john", Role.USER, AuthService.DEMO_USERS.get("john"));
     }
 
     private void seed(String username, Role role, String password) {
@@ -73,8 +97,27 @@ public class DashboardAuthService {
         }
         AccountRecord rec = new AccountRecord(username, Role.USER, password);
         accounts.put(username, rec);
+        saveToDisk();
         return new RegisterOutcome(true, "Account '" + username + "' registered as USER.",
                 new DashboardUser(username, Role.USER));
+    }
+
+    public synchronized PasswordChangeOutcome changePassword(String rawUsername, String currentPassword, String newPassword) {
+        String username = rawUsername == null ? "" : rawUsername.trim().toLowerCase();
+        AccountRecord rec = accounts.get(username);
+        if (rec == null) {
+            return new PasswordChangeOutcome(false, "Account not found.");
+        }
+        if (!PasswordUtil.verify(currentPassword, rec.salt, rec.hash)) {
+            return new PasswordChangeOutcome(false, "Current password is incorrect.");
+        }
+        if (newPassword == null || newPassword.length() < 6) {
+            return new PasswordChangeOutcome(false, "New password must be at least 6 characters long.");
+        }
+        rec.salt = PasswordUtil.newSalt();
+        rec.hash = PasswordUtil.hash(newPassword, rec.salt);
+        saveToDisk();
+        return new PasswordChangeOutcome(true, "Password updated successfully.");
     }
 
     public synchronized LoginOutcome login(String rawUsername, String password, long now) {
@@ -129,7 +172,45 @@ public class DashboardAuthService {
         if (token != null) sessions.remove(token);
     }
 
+    public synchronized List<DashboardUser> listUsers() {
+        List<DashboardUser> list = new ArrayList<>();
+        for (AccountRecord r : accounts.values()) {
+            list.add(new DashboardUser(r.username, r.role));
+        }
+        return list;
+    }
+
     private void purgeExpiredSessions(long now) {
         sessions.values().removeIf(s -> now >= s.expiresAt());
+    }
+
+    private void loadFromDisk() {
+        if (usersFile == null) return;
+        for (String line : DataStore.readLines(usersFile)) {
+            if (line.isBlank()) continue;
+            String[] parts = line.split("\\|", 4);
+            if (parts.length < 4) continue;
+            try {
+                String username = DataStore.dec(parts[0]);
+                Role role = Role.valueOf(parts[1]);
+                byte[] salt = Base64.getUrlDecoder().decode(parts[2]);
+                byte[] hash = Base64.getUrlDecoder().decode(parts[3]);
+                accounts.put(username, new AccountRecord(username, role, salt, hash));
+            } catch (Exception ignored) {
+                // skip malformed record
+            }
+        }
+    }
+
+    private void saveToDisk() {
+        if (usersFile == null) return;
+        List<String> lines = new ArrayList<>(accounts.size());
+        for (AccountRecord r : accounts.values()) {
+            lines.add(DataStore.enc(r.username)
+                    + "|" + r.role.name()
+                    + "|" + Base64.getUrlEncoder().withoutPadding().encodeToString(r.salt)
+                    + "|" + Base64.getUrlEncoder().withoutPadding().encodeToString(r.hash));
+        }
+        DataStore.writeLines(usersFile, lines);
     }
 }

@@ -10,6 +10,11 @@ import model.ThreatType;
 import model.TimelineEntry;
 import model.UserAccount;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -17,6 +22,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
@@ -71,14 +77,21 @@ public class AuthService {
     private final List<Runnable> listeners = new ArrayList<>();
     private final List<Consumer<ThreatAlert>> alertListeners = new ArrayList<>();
 
+    private final Path dataDir;
     private int totalAttempts, totalSuccess, totalFailed, totalRejected;
 
     public AuthService() {
+        this(null);
+    }
+
+    public AuthService(Path dataDir) {
+        this.dataDir = dataDir;
         for (Map.Entry<String, String> e : DEMO_USERS.entrySet()) {
             users.put(e.getKey(), new UserAccount(e.getKey(), e.getValue()));
         }
         tracker = new LoginTracker(config.windowMs);
         detector = new ThreatDetector(config, tracker);
+        loadFromDisk();
     }
 
     // =====================================================================
@@ -221,7 +234,9 @@ public class AuthService {
         }
         if (t == ThreatType.IP_ATTACK || t == ThreatType.USER_ENUMERATION) {
             if (config.autoBlock) {
-                blocklist.block(e.getIp(), t.getLabel() + " (auto-blocked)");
+                if (blocklist.block(e.getIp(), t.getLabel() + " (auto-blocked)")) {
+                    saveBlocklist();
+                }
                 a.setAction("IP " + e.getIp() + " added to the blocklist");
                 return true;
             }
@@ -242,6 +257,7 @@ public class AuthService {
         if (acted) {
             timeline.add(new TimelineEntry(a.getTimestamp(), TimelineEntry.Kind.ACTION, null, a.getAction()));
         }
+        persistAlert(a);
         for (Consumer<ThreatAlert> listener : alertListeners) {
             listener.accept(a);
         }
@@ -250,6 +266,7 @@ public class AuthService {
     private void logEvent(LoginEvent ev, TimelineEntry.Kind kind, String text) {
         eventLog.add(ev);
         timeline.add(new TimelineEntry(ev.getTimestamp(), kind, null, text));
+        persistEvent(ev, kind, text);
     }
 
     private LoginResult finish(LoginResult r) {
@@ -281,6 +298,7 @@ public class AuthService {
     public synchronized boolean blockIp(String ip, String reason) {
         boolean added = blocklist.block(ip, reason);
         if (added) {
+            saveBlocklist();
             timeline.add(new TimelineEntry(System.currentTimeMillis(), TimelineEntry.Kind.ACTION, null,
                     "Admin blocked IP " + ip + " (" + reason + ")"));
             fireChanged();
@@ -291,6 +309,7 @@ public class AuthService {
     public synchronized boolean unblockIp(String ip) {
         boolean removed = blocklist.unblock(ip);
         if (removed) {
+            saveBlocklist();
             timeline.add(new TimelineEntry(System.currentTimeMillis(), TimelineEntry.Kind.ACTION, null,
                     "Admin removed IP " + ip + " from the blocklist"));
             fireChanged();
@@ -308,7 +327,138 @@ public class AuthService {
         blocklist.clear();
         for (UserAccount u : users.values()) u.unlock();
         totalAttempts = totalSuccess = totalFailed = totalRejected = 0;
+        clearPersistedData();
         fireChanged();
+    }
+
+    public synchronized void saveConfig() {
+        if (dataDir == null) return;
+        Properties props = new Properties();
+        props.setProperty("autoLock", String.valueOf(config.autoLock));
+        props.setProperty("autoBlock", String.valueOf(config.autoBlock));
+        props.setProperty("demoMode", String.valueOf(config.demoMode));
+        try {
+            Files.createDirectories(dataDir);
+            try (OutputStream os = Files.newOutputStream(dataDir.resolve("config.properties"))) {
+                props.store(os, "CyberShield SecurityConfig");
+            }
+        } catch (IOException ignored) {
+            // keep running in memory
+        }
+    }
+
+    private void saveBlocklist() {
+        if (dataDir == null) return;
+        List<String> lines = new ArrayList<>();
+        for (Map.Entry<String, String> e : blocklist.snapshot().entrySet()) {
+            lines.add(DataStore.enc(e.getKey()) + "|" + DataStore.enc(e.getValue()));
+        }
+        DataStore.writeLines(dataDir.resolve("blocklist.db"), lines);
+    }
+
+    private void persistEvent(LoginEvent ev, TimelineEntry.Kind kind, String text) {
+        if (dataDir == null) return;
+        DataStore.appendLine(dataDir.resolve("events.db"),
+                ev.getTimestamp() + "|" + ev.getOutcome().name() + "|" + kind.name()
+                        + "|" + DataStore.enc(ev.getUsername()) + "|" + DataStore.enc(ev.getIp())
+                        + "|" + DataStore.enc(text));
+    }
+
+    private void persistAlert(ThreatAlert a) {
+        if (dataDir == null) return;
+        String joinedEvidence = String.join("\n", a.getEvidence());
+        DataStore.appendLine(dataDir.resolve("alerts.db"),
+                a.getTimestamp() + "|" + a.getType().name() + "|" + a.getLevel().name()
+                        + "|" + a.getRiskScore()
+                        + "|" + DataStore.enc(a.getSubject())
+                        + "|" + DataStore.enc(a.getExplanation())
+                        + "|" + DataStore.enc(a.getAction())
+                        + "|" + DataStore.enc(joinedEvidence));
+    }
+
+    private void clearPersistedData() {
+        if (dataDir == null) return;
+        DataStore.writeLines(dataDir.resolve("blocklist.db"), List.of());
+        DataStore.writeLines(dataDir.resolve("events.db"), List.of());
+        DataStore.writeLines(dataDir.resolve("alerts.db"), List.of());
+    }
+
+    private void loadFromDisk() {
+        if (dataDir == null) return;
+        Path cfgFile = dataDir.resolve("config.properties");
+        if (Files.isRegularFile(cfgFile)) {
+            Properties props = new Properties();
+            try (InputStream is = Files.newInputStream(cfgFile)) {
+                props.load(is);
+                config.autoLock = Boolean.parseBoolean(props.getProperty("autoLock", "true"));
+                config.autoBlock = Boolean.parseBoolean(props.getProperty("autoBlock", "true"));
+                config.demoMode = Boolean.parseBoolean(props.getProperty("demoMode", "false"));
+            } catch (IOException ignored) {
+                // use defaults
+            }
+        } else {
+            String envDemo = System.getenv("CYBERSHIELD_DEMO_MODE");
+            if (envDemo != null) config.demoMode = Boolean.parseBoolean(envDemo.trim());
+        }
+
+        for (String line : DataStore.readLines(dataDir.resolve("blocklist.db"))) {
+            String[] p = line.split("\\|", 2);
+            if (p.length == 2) {
+                blocklist.block(DataStore.dec(p[0]), DataStore.dec(p[1]));
+            }
+        }
+
+        long now = System.currentTimeMillis();
+        for (String line : DataStore.readLines(dataDir.resolve("events.db"))) {
+            String[] p = line.split("\\|", 6);
+            if (p.length < 6) continue;
+            try {
+                long ts = Long.parseLong(p[0]);
+                LoginEvent.Outcome outcome = LoginEvent.Outcome.valueOf(p[1]);
+                TimelineEntry.Kind kind = TimelineEntry.Kind.valueOf(p[2]);
+                String user = DataStore.dec(p[3]);
+                String ip = DataStore.dec(p[4]);
+                String text = DataStore.dec(p[5]);
+
+                LoginEvent ev = new LoginEvent(user, ip, outcome, ts);
+                eventLog.add(ev);
+                timeline.add(new TimelineEntry(ts, kind, null, text));
+                totalAttempts++;
+                if (outcome == LoginEvent.Outcome.SUCCESS) totalSuccess++;
+                else if (outcome == LoginEvent.Outcome.ACCOUNT_LOCKED || outcome == LoginEvent.Outcome.IP_BLOCKED) totalRejected++;
+                else totalFailed++;
+
+                if (ev.isCredentialFailure() && now - ts <= config.windowMs) {
+                    tracker.recordFailure(ev);
+                }
+            } catch (Exception ignored) {
+                // skip malformed event
+            }
+        }
+
+        for (String line : DataStore.readLines(dataDir.resolve("alerts.db"))) {
+            String[] p = line.split("\\|", 8);
+            if (p.length < 8) continue;
+            try {
+                long ts = Long.parseLong(p[0]);
+                ThreatType type = ThreatType.valueOf(p[1]);
+                ThreatLevel level = ThreatLevel.valueOf(p[2]);
+                int risk = Integer.parseInt(p[3]);
+                String subject = DataStore.dec(p[4]);
+                String explanation = DataStore.dec(p[5]);
+                String action = DataStore.dec(p[6]);
+                String rawEv = DataStore.dec(p[7]);
+                List<String> evList = rawEv.isEmpty() ? List.of() : List.of(rawEv.split("\n"));
+                ThreatAlert a = new ThreatAlert(ts, type, level, subject, risk, explanation, evList);
+                a.setAction(action);
+                alerts.add(a);
+                timeline.add(new TimelineEntry(ts, TimelineEntry.Kind.ALERT, level,
+                        type.getLabel() + " on " + subject + " (risk " + risk + "/100)"));
+            } catch (Exception ignored) {
+                // skip malformed alert
+            }
+        }
+        timeline.sort(Comparator.comparingLong(TimelineEntry::getTimestamp));
     }
 
     // =====================================================================

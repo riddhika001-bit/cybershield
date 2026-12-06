@@ -12,6 +12,7 @@ public class SecurityConfig {
     public long lockDurationMs = 30_000;      // temporary account lock
     public boolean autoLock = true;           // lock accounts automatically
     public boolean autoBlock = true;          // add attacking IPs to the blocklist automatically
+    public boolean demoMode = false;          // optional presentation mode (Real Mode is default)
 
     public String summary() {
         return "Window " + windowMs / 1000 + "s  |  Brute-force: " + bruteForceThreshold + " failures/account"
