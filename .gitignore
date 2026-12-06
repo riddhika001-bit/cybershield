@@ -1,6 +1,9 @@
 .env
-.env.local
-CyberShield/.env
-CyberShield/.env.local
+.env.*
+*.env
+.vscode/
+CyberShield/.vscode/
 CyberShield/bin/
 CyberShield/sources.txt
+*.class
+.DS_Store

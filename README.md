@@ -55,13 +55,8 @@ Or `CyberShield\run.bat test` / `./CyberShield/run.sh test`.
 
 CyberShield can automatically send real-time SMS or WhatsApp alerts via Twilio's REST API (using Java 21's built-in `HttpClient` with zero external libraries) whenever a `ThreatAlert` meets your configured severity threshold (`LOW`, `MEDIUM`, `HIGH`, or `CRITICAL`).
 
-1. Copy `.env.example` to `.env` (already gitignored) and fill in your Twilio credentials:
-   - `TWILIO_ACCOUNT_SID`
-   - `TWILIO_AUTH_TOKEN`
-   - `TWILIO_FROM_NUMBER` (e.g. `+14155550100` for SMS or `whatsapp:+14155238886` for WhatsApp Sandbox)
-   - `TWILIO_TO_NUMBER` (e.g. `+919876543210` or `whatsapp:+919876543210`)
-   - `TWILIO_MIN_LEVEL` (`HIGH` by default)
-2. Or configure credentials live in the **Admin & Rules -> Twilio SMS / WhatsApp Alerts** section of the localhost dashboard and click **Send Test Alert** to verify delivery.
+1. Set environment variables (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `TWILIO_TO_NUMBER`, optional `TWILIO_MIN_LEVEL=HIGH`) before starting the server, **or**
+2. Configure credentials live in the **Admin & Rules -> Twilio SMS / WhatsApp Alerts** section of the localhost dashboard and click **Send Test Alert** to verify delivery.
 
 ---
 

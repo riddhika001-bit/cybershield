@@ -576,14 +576,7 @@ public class WebMain {
     private String buildStateJson(DashboardAuthService.Session session) {
         synchronized (auth) {
             long now = System.currentTimeMillis();
-            AuthService.HealthReport health = auth.health(now);
-            AuthService.Stats stats = auth.stats(now);
-            List<AuthService.AccountStatus> accounts = auth.accountStatuses(now);
-            List<AuthService.IpStatus> ips = auth.ipStatuses(now);
-            List<LoginEvent> events = auth.getEventLog();
-            List<ThreatAlert> alerts = auth.getAlerts();
-            List<TimelineEntry> timeline = auth.getTimeline();
-            Map<String, String> blocklist = auth.getBlocklist();
+            boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
             SecurityConfig cfg = auth.getConfig();
 
             StringBuilder sb = new StringBuilder(4096);
@@ -594,104 +587,127 @@ public class WebMain {
               .append("\"role\":").append(JsonUtil.escape(session.role().name()))
               .append("},");
 
-            // health
-            sb.append("\"health\":{")
-              .append("\"score\":").append(health.score()).append(',')
-              .append("\"label\":").append(JsonUtil.escape(health.label())).append(',')
-              .append("\"lines\":").append(JsonUtil.stringList(health.lines()))
-              .append("},");
+            if (isAdmin) {
+                AuthService.HealthReport health = auth.health(now);
+                AuthService.Stats stats = auth.stats(now);
+                List<AuthService.AccountStatus> accounts = auth.accountStatuses(now);
+                List<AuthService.IpStatus> ips = auth.ipStatuses(now);
+                List<LoginEvent> events = auth.getEventLog();
+                List<ThreatAlert> alerts = auth.getAlerts();
+                List<TimelineEntry> timeline = auth.getTimeline();
+                Map<String, String> blocklist = auth.getBlocklist();
 
-            // stats
-            sb.append("\"stats\":{")
-              .append("\"attempts\":").append(stats.attempts()).append(',')
-              .append("\"successes\":").append(stats.successes()).append(',')
-              .append("\"failures\":").append(stats.failures()).append(',')
-              .append("\"rejected\":").append(stats.rejected()).append(',')
-              .append("\"lockedNow\":").append(stats.lockedNow()).append(',')
-              .append("\"blockedIps\":").append(stats.blockedIps()).append(',')
-              .append("\"alerts\":").append(stats.alerts())
-              .append("},");
+                // health
+                sb.append("\"health\":{")
+                  .append("\"score\":").append(health.score()).append(',')
+                  .append("\"label\":").append(JsonUtil.escape(health.label())).append(',')
+                  .append("\"lines\":").append(JsonUtil.stringList(health.lines()))
+                  .append("},");
 
-            // accounts
-            sb.append("\"accounts\":[");
-            for (int i = 0; i < accounts.size(); i++) {
-                if (i > 0) sb.append(',');
-                AuthService.AccountStatus a = accounts.get(i);
-                sb.append('{')
-                  .append("\"username\":").append(JsonUtil.escape(a.username())).append(',')
-                  .append("\"locked\":").append(a.locked()).append(',')
-                  .append("\"remainingMs\":").append(a.remainingMs()).append(',')
-                  .append("\"failures\":").append(a.failures()).append(',')
-                  .append("\"distinctIps\":").append(a.distinctIps()).append(',')
-                  .append("\"risk\":").append(a.risk()).append(',')
-                  .append("\"level\":").append(JsonUtil.escape(a.level().name())).append(',')
-                  .append("\"timesLocked\":").append(a.timesLocked())
-                  .append('}');
+                // stats
+                sb.append("\"stats\":{")
+                  .append("\"attempts\":").append(stats.attempts()).append(',')
+                  .append("\"successes\":").append(stats.successes()).append(',')
+                  .append("\"failures\":").append(stats.failures()).append(',')
+                  .append("\"rejected\":").append(stats.rejected()).append(',')
+                  .append("\"lockedNow\":").append(stats.lockedNow()).append(',')
+                  .append("\"blockedIps\":").append(stats.blockedIps()).append(',')
+                  .append("\"alerts\":").append(stats.alerts())
+                  .append("},");
+
+                // accounts
+                sb.append("\"accounts\":[");
+                for (int i = 0; i < accounts.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    AuthService.AccountStatus a = accounts.get(i);
+                    sb.append('{')
+                      .append("\"username\":").append(JsonUtil.escape(a.username())).append(',')
+                      .append("\"locked\":").append(a.locked()).append(',')
+                      .append("\"remainingMs\":").append(a.remainingMs()).append(',')
+                      .append("\"failures\":").append(a.failures()).append(',')
+                      .append("\"distinctIps\":").append(a.distinctIps()).append(',')
+                      .append("\"risk\":").append(a.risk()).append(',')
+                      .append("\"level\":").append(JsonUtil.escape(a.level().name())).append(',')
+                      .append("\"timesLocked\":").append(a.timesLocked())
+                      .append('}');
+                }
+                sb.append("],");
+
+                // ips
+                sb.append("\"ips\":[");
+                for (int i = 0; i < ips.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    AuthService.IpStatus ip = ips.get(i);
+                    sb.append('{')
+                      .append("\"ip\":").append(JsonUtil.escape(ip.ip())).append(',')
+                      .append("\"failures\":").append(ip.failures()).append(',')
+                      .append("\"distinctUsers\":").append(ip.distinctUsers()).append(',')
+                      .append("\"risk\":").append(ip.risk()).append(',')
+                      .append("\"level\":").append(JsonUtil.escape(ip.level().name())).append(',')
+                      .append("\"blocked\":").append(ip.blocked())
+                      .append('}');
+                }
+                sb.append("],");
+
+                // newest events first (capped at MAX_EVENTS_RETURNED)
+                sb.append("\"events\":[");
+                int shown = 0;
+                for (int i = events.size() - 1; i >= 0 && shown < MAX_EVENTS_RETURNED; i--, shown++) {
+                    if (shown > 0) sb.append(',');
+                    sb.append(loginEventJson(events.get(i)));
+                }
+                sb.append("],");
+
+                // alerts (newest first)
+                sb.append("\"alerts\":[");
+                for (int i = alerts.size() - 1, idx = 0; i >= 0; i--, idx++) {
+                    if (idx > 0) sb.append(',');
+                    sb.append(alertJson(alerts.get(i)));
+                }
+                sb.append("],");
+
+                // timeline (chronological order for replay)
+                long t0 = timeline.isEmpty() ? 0 : timeline.get(0).getTimestamp();
+                sb.append("\"timeline\":[");
+                for (int i = 0; i < timeline.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    TimelineEntry t = timeline.get(i);
+                    sb.append('{')
+                      .append("\"offsetSec\":").append(String.format(java.util.Locale.ROOT, "%.1f", (t.getTimestamp() - t0) / 1000.0)).append(',')
+                      .append("\"timestamp\":").append(t.getTimestamp()).append(',')
+                      .append("\"time\":").append(JsonUtil.escape(TIME_FMT.format(Instant.ofEpochMilli(t.getTimestamp())))).append(',')
+                      .append("\"kind\":").append(JsonUtil.escape(t.getKind().name())).append(',')
+                      .append("\"level\":").append(t.getLevel() == null ? "null" : JsonUtil.escape(t.getLevel().name())).append(',')
+                      .append("\"label\":").append(JsonUtil.escape(t.label())).append(',')
+                      .append("\"text\":").append(JsonUtil.escape(t.getText()))
+                      .append('}');
+                }
+                sb.append("],");
+
+                // blocklist
+                sb.append("\"blocklist\":[");
+                int bIdx = 0;
+                for (Map.Entry<String, String> b : blocklist.entrySet()) {
+                    if (bIdx++ > 0) sb.append(',');
+                    sb.append('{')
+                      .append("\"ip\":").append(JsonUtil.escape(b.getKey())).append(',')
+                      .append("\"reason\":").append(JsonUtil.escape(b.getValue()))
+                      .append('}');
+                }
+                sb.append("],");
+
+                // demo users (ADMIN manual login tab only)
+                sb.append("\"demoUsers\":[");
+                int uIdx = 0;
+                for (Map.Entry<String, String> u : AuthService.DEMO_USERS.entrySet()) {
+                    if (uIdx++ > 0) sb.append(',');
+                    sb.append('{')
+                      .append("\"username\":").append(JsonUtil.escape(u.getKey())).append(',')
+                      .append("\"password\":").append(JsonUtil.escape(u.getValue()))
+                      .append('}');
+                }
+                sb.append("],");
             }
-            sb.append("],");
-
-            // ips
-            sb.append("\"ips\":[");
-            for (int i = 0; i < ips.size(); i++) {
-                if (i > 0) sb.append(',');
-                AuthService.IpStatus ip = ips.get(i);
-                sb.append('{')
-                  .append("\"ip\":").append(JsonUtil.escape(ip.ip())).append(',')
-                  .append("\"failures\":").append(ip.failures()).append(',')
-                  .append("\"distinctUsers\":").append(ip.distinctUsers()).append(',')
-                  .append("\"risk\":").append(ip.risk()).append(',')
-                  .append("\"level\":").append(JsonUtil.escape(ip.level().name())).append(',')
-                  .append("\"blocked\":").append(ip.blocked())
-                  .append('}');
-            }
-            sb.append("],");
-
-            // newest events first (capped at MAX_EVENTS_RETURNED)
-            sb.append("\"events\":[");
-            int shown = 0;
-            for (int i = events.size() - 1; i >= 0 && shown < MAX_EVENTS_RETURNED; i--, shown++) {
-                if (shown > 0) sb.append(',');
-                sb.append(loginEventJson(events.get(i)));
-            }
-            sb.append("],");
-
-            // alerts (newest first)
-            sb.append("\"alerts\":[");
-            for (int i = alerts.size() - 1, idx = 0; i >= 0; i--, idx++) {
-                if (idx > 0) sb.append(',');
-                sb.append(alertJson(alerts.get(i)));
-            }
-            sb.append("],");
-
-            // timeline (chronological order for replay)
-            long t0 = timeline.isEmpty() ? 0 : timeline.get(0).getTimestamp();
-            sb.append("\"timeline\":[");
-            for (int i = 0; i < timeline.size(); i++) {
-                if (i > 0) sb.append(',');
-                TimelineEntry t = timeline.get(i);
-                sb.append('{')
-                  .append("\"offsetSec\":").append(String.format(java.util.Locale.ROOT, "%.1f", (t.getTimestamp() - t0) / 1000.0)).append(',')
-                  .append("\"timestamp\":").append(t.getTimestamp()).append(',')
-                  .append("\"time\":").append(JsonUtil.escape(TIME_FMT.format(Instant.ofEpochMilli(t.getTimestamp())))).append(',')
-                  .append("\"kind\":").append(JsonUtil.escape(t.getKind().name())).append(',')
-                  .append("\"level\":").append(t.getLevel() == null ? "null" : JsonUtil.escape(t.getLevel().name())).append(',')
-                  .append("\"label\":").append(JsonUtil.escape(t.label())).append(',')
-                  .append("\"text\":").append(JsonUtil.escape(t.getText()))
-                  .append('}');
-            }
-            sb.append("],");
-
-            // blocklist
-            sb.append("\"blocklist\":[");
-            int bIdx = 0;
-            for (Map.Entry<String, String> b : blocklist.entrySet()) {
-                if (bIdx++ > 0) sb.append(',');
-                sb.append('{')
-                  .append("\"ip\":").append(JsonUtil.escape(b.getKey())).append(',')
-                  .append("\"reason\":").append(JsonUtil.escape(b.getValue()))
-                  .append('}');
-            }
-            sb.append("],");
 
             // config
             sb.append("\"config\":{")
@@ -707,20 +723,6 @@ public class WebMain {
               .append("\"autoBlock\":").append(cfg.autoBlock).append(',')
               .append("\"summary\":").append(JsonUtil.escape(cfg.summary()))
               .append("},");
-
-            // demo users
-            sb.append("\"demoUsers\":[");
-            int uIdx = 0;
-            for (Map.Entry<String, String> u : AuthService.DEMO_USERS.entrySet()) {
-                if (uIdx++ > 0) sb.append(',');
-                sb.append('{')
-                  .append("\"username\":").append(JsonUtil.escape(u.getKey())).append(',')
-                  .append("\"password\":").append(JsonUtil.escape(u.getValue()))
-                  .append('}');
-            }
-            sb.append("],");
-
-            boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
 
             // twilio status & delivery log (ADMIN only; never exposes authToken)
             if (isAdmin) {
