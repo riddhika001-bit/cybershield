@@ -4,7 +4,10 @@ import model.LoginResult;
 import model.ThreatAlert;
 import model.ThreatLevel;
 import model.ThreatType;
+import model.UserAccount;
 import service.AuthService;
+import service.DashboardAuthService;
+import service.PasswordUtil;
 import service.TwilioNotifier;
 import simulation.AttackSimulator;
 import simulation.AttackSimulator.Scenario;
@@ -37,6 +40,8 @@ public class SelfTest {
         healthScoreDropsUnderAttack();
         twilioNotifierFiltersAndFormatsAlerts();
         jsonParserHandlesNestedTwilioPayload();
+        saltedPasswordHashingWorks();
+        dashboardAuthSessionAndRbac();
 
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
@@ -170,6 +175,39 @@ public class SelfTest {
                 + "\"subresource_uris\":{\"media\":\"/2010-04-01/Media.json\"},\"tags\":[\"a\",\"b\"]}";
         Map<String, Object> parsed = JsonUtil.parseObject(sample);
         check("json parser extracts sid alongside nested objects", "SM999".equals(JsonUtil.str(parsed, "sid")));
+    }
+
+    static void saltedPasswordHashingWorks() {
+        byte[] s1 = PasswordUtil.newSalt();
+        byte[] s2 = PasswordUtil.newSalt();
+        byte[] h1 = PasswordUtil.hash("Pass@123", s1);
+        byte[] h2 = PasswordUtil.hash("Pass@123", s2);
+        check("different salts produce different SHA-256 hashes", !java.util.Arrays.equals(h1, h2));
+
+        UserAccount acc = new UserAccount("tester", "Pass@123");
+        check("UserAccount verifies correct password via salted hash", acc.checkPassword("Pass@123"));
+        check("UserAccount rejects wrong password", !acc.checkPassword("WrongPass"));
+    }
+
+    static void dashboardAuthSessionAndRbac() {
+        DashboardAuthService dash = new DashboardAuthService();
+        DashboardAuthService.LoginOutcome adminLogin = dash.login("admin", "Adm!n#2026", T0);
+        check("admin logs in with ADMIN role",
+                adminLogin.ok() && adminLogin.session().role() == DashboardAuthService.Role.ADMIN);
+        check("session token authenticates before expiry",
+                dash.authenticate(adminLogin.session().token(), T0 + 1000L) != null);
+
+        dash.logout(adminLogin.session().token());
+        check("session token invalidated after logout",
+                dash.authenticate(adminLogin.session().token(), T0 + 2000L) == null);
+
+        DashboardAuthService.RegisterOutcome reg = dash.register("analyst1", "Secret@99");
+        check("new user registers with ANALYST role",
+                reg.ok() && reg.user().role() == DashboardAuthService.Role.ANALYST);
+
+        for (int i = 0; i < 5; i++) dash.login("analyst1", "wrong" + i, T0 + i * 100L);
+        DashboardAuthService.LoginOutcome locked = dash.login("analyst1", "Secret@99", T0 + 1000L);
+        check("dashboard auth locks after 5 failed attempts", !locked.ok());
     }
 
     // ------------------------------------------------------------------

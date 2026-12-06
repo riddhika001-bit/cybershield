@@ -9,6 +9,7 @@ import model.ThreatLevel;
 import model.TimelineEntry;
 import service.AuthService;
 import service.BlocklistService;
+import service.DashboardAuthService;
 import service.SecurityConfig;
 import service.TwilioNotifier;
 import simulation.AttackSimulator;
@@ -41,10 +42,12 @@ public class WebMain {
 
     private static final int DEFAULT_PORT = 8080;
     private static final int MAX_EVENTS_RETURNED = 100;
+    private static final String SESSION_COOKIE = "CS_SESSION";
     private static final DateTimeFormatter TIME_FMT =
             DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault());
 
     private final AuthService auth = new AuthService();
+    private final DashboardAuthService dashboardAuth = new DashboardAuthService();
     private final AttackSimulator simulator = new AttackSimulator();
     private final TwilioNotifier twilio = TwilioNotifier.fromEnvironment();
     private final Path webRoot;
@@ -71,6 +74,10 @@ public class WebMain {
             throw e;
         }
 
+        server.createContext("/api/auth/me", this::handleAuthMe);
+        server.createContext("/api/auth/login", this::handleAuthLogin);
+        server.createContext("/api/auth/register", this::handleAuthRegister);
+        server.createContext("/api/auth/logout", this::handleAuthLogout);
         server.createContext("/api/state", this::handleState);
         server.createContext("/api/scenarios", this::handleScenarios);
         server.createContext("/api/login", this::handleLogin);
@@ -105,16 +112,81 @@ public class WebMain {
     }
 
     // =====================================================================
-    //  API Handlers
+    //  Dashboard Authentication Handlers
+    // =====================================================================
+
+    private void handleAuthMe(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "GET")) return;
+        DashboardAuthService.Session session = dashboardAuth.authenticate(extractSessionToken(ex), System.currentTimeMillis());
+        if (session == null) {
+            sendJson(ex, 200, "{\"authenticated\":false}");
+            return;
+        }
+        sendJson(ex, 200, "{\"authenticated\":true,\"user\":{"
+                + "\"username\":" + JsonUtil.escape(session.username()) + ","
+                + "\"role\":" + JsonUtil.escape(session.role().name()) + "}}");
+    }
+
+    private void handleAuthLogin(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String username = JsonUtil.str(body, "username");
+        String password = JsonUtil.str(body, "password");
+        DashboardAuthService.LoginOutcome out = dashboardAuth.login(username, password, System.currentTimeMillis());
+        if (!out.ok()) {
+            sendJson(ex, 401, errorJson(out.message()));
+            return;
+        }
+        DashboardAuthService.Session s = out.session();
+        setSessionCookie(ex, s.token(), 12 * 60 * 60);
+        sendJson(ex, 200, "{\"ok\":true,\"message\":" + JsonUtil.escape(out.message()) + ","
+                + "\"user\":{\"username\":" + JsonUtil.escape(s.username()) + ",\"role\":" + JsonUtil.escape(s.role().name()) + "},"
+                + "\"token\":" + JsonUtil.escape(s.token()) + "}");
+    }
+
+    private void handleAuthRegister(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> body = readJsonBody(ex);
+        if (body == null) return;
+
+        String username = JsonUtil.str(body, "username");
+        String password = JsonUtil.str(body, "password");
+        DashboardAuthService.RegisterOutcome reg = dashboardAuth.register(username, password);
+        if (!reg.ok()) {
+            sendJson(ex, 400, errorJson(reg.message()));
+            return;
+        }
+        DashboardAuthService.LoginOutcome login = dashboardAuth.login(reg.user().username(), password, System.currentTimeMillis());
+        if (login.ok()) {
+            setSessionCookie(ex, login.session().token(), 12 * 60 * 60);
+        }
+        sendJson(ex, 201, "{\"ok\":true,\"message\":" + JsonUtil.escape(reg.message()) + ","
+                + "\"user\":{\"username\":" + JsonUtil.escape(reg.user().username()) + ",\"role\":" + JsonUtil.escape(reg.user().role().name()) + "}}");
+    }
+
+    private void handleAuthLogout(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "POST")) return;
+        dashboardAuth.logout(extractSessionToken(ex));
+        setSessionCookie(ex, "", 0);
+        sendJson(ex, 200, "{\"ok\":true,\"message\":\"Signed out.\"}");
+    }
+
+    // =====================================================================
+    //  API Handlers (Authenticated)
     // =====================================================================
 
     private void handleState(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "GET")) return;
-        sendJson(ex, 200, buildStateJson());
+        DashboardAuthService.Session session = requireSession(ex);
+        if (session == null) return;
+        sendJson(ex, 200, buildStateJson(session));
     }
 
     private void handleScenarios(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "GET")) return;
+        if (requireSession(ex) == null) return;
         StringBuilder sb = new StringBuilder("[");
         Scenario[] values = Scenario.values();
         for (int i = 0; i < values.length; i++) {
@@ -142,6 +214,7 @@ public class WebMain {
 
     private void handleLogin(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
+        if (requireSession(ex) == null) return;
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
@@ -164,6 +237,7 @@ public class WebMain {
 
     private void handleSimulateInstant(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
+        if (requireSession(ex) == null) return;
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
@@ -197,6 +271,7 @@ public class WebMain {
 
     private void handleUnlock(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
+        if (requireAdmin(ex) == null) return;
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
@@ -208,6 +283,7 @@ public class WebMain {
 
     private void handleBlockIp(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
+        if (requireAdmin(ex) == null) return;
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
@@ -225,6 +301,7 @@ public class WebMain {
 
     private void handleUnblockIp(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
+        if (requireAdmin(ex) == null) return;
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
@@ -236,6 +313,7 @@ public class WebMain {
 
     private void handleConfig(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
+        if (requireAdmin(ex) == null) return;
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
@@ -251,12 +329,14 @@ public class WebMain {
 
     private void handleReset(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
+        if (requireAdmin(ex) == null) return;
         auth.reset();
         sendJson(ex, 200, "{\"ok\":true,\"message\":\"System reset complete.\"}");
     }
 
     private void handleTwilioConfig(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
+        if (requireAdmin(ex) == null) return;
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
@@ -295,6 +375,7 @@ public class WebMain {
 
     private void handleTwilioTest(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
+        if (requireAdmin(ex) == null) return;
         TwilioNotifier.DeliveryRecord rec = twilio.sendTestAlert();
         boolean ok = "SENT".equals(rec.status());
         String msg = ok
@@ -336,7 +417,7 @@ public class WebMain {
     //  JSON Serialization
     // =====================================================================
 
-    private String buildStateJson() {
+    private String buildStateJson(DashboardAuthService.Session session) {
         synchronized (auth) {
             long now = System.currentTimeMillis();
             AuthService.HealthReport health = auth.health(now);
@@ -352,6 +433,10 @@ public class WebMain {
             StringBuilder sb = new StringBuilder(4096);
             sb.append('{');
             sb.append("\"now\":").append(now).append(',');
+            sb.append("\"currentUser\":{")
+              .append("\"username\":").append(JsonUtil.escape(session.username())).append(',')
+              .append("\"role\":").append(JsonUtil.escape(session.role().name()))
+              .append("},");
 
             // health
             sb.append("\"health\":{")
@@ -559,6 +644,50 @@ public class WebMain {
 
     private static String errorJson(String message) {
         return "{\"ok\":false,\"message\":" + JsonUtil.escape(message) + "}";
+    }
+
+    private DashboardAuthService.Session requireSession(HttpExchange ex) throws IOException {
+        DashboardAuthService.Session s = dashboardAuth.authenticate(extractSessionToken(ex), System.currentTimeMillis());
+        if (s == null) {
+            sendJson(ex, 401, "{\"ok\":false,\"authenticated\":false,\"message\":\"Authentication required. Please sign in.\"}");
+            return null;
+        }
+        return s;
+    }
+
+    private DashboardAuthService.Session requireAdmin(HttpExchange ex) throws IOException {
+        DashboardAuthService.Session s = requireSession(ex);
+        if (s == null) return null;
+        if (s.role() != DashboardAuthService.Role.ADMIN) {
+            sendJson(ex, 403, errorJson("Admin role required for this action."));
+            return null;
+        }
+        return s;
+    }
+
+    private static String extractSessionToken(HttpExchange ex) {
+        String authHeader = ex.getRequestHeaders().getFirst("Authorization");
+        if (authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return authHeader.substring(7).trim();
+        }
+        List<String> cookieHeaders = ex.getRequestHeaders().get("Cookie");
+        if (cookieHeaders == null) return null;
+        for (String header : cookieHeaders) {
+            for (String part : header.split(";")) {
+                String trimmed = part.trim();
+                int eq = trimmed.indexOf('=');
+                if (eq > 0 && SESSION_COOKIE.equals(trimmed.substring(0, eq).trim())) {
+                    return trimmed.substring(eq + 1).trim();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void setSessionCookie(HttpExchange ex, String token, int maxAgeSec) {
+        String cookie = SESSION_COOKIE + "=" + token
+                + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + maxAgeSec;
+        ex.getResponseHeaders().add("Set-Cookie", cookie);
     }
 
     // =====================================================================

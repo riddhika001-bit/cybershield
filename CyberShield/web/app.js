@@ -9,6 +9,9 @@
   let selectedAlertIdx = -1;
   let alertFilter = "ALL";
   let toastTimer = null;
+  let pollTimerId = null;
+  let currentUser = null;
+  let authMode = "login";
 
   // App-level attack simulation state so switching tabs keeps running smoothly
   const sim = {
@@ -49,6 +52,10 @@
 
   async function apiGet(url) {
     const res = await fetch(url, { cache: "no-store" });
+    if (res.status === 401) {
+      exitToLogin("Session expired. Please sign in.");
+      throw new Error("Authentication required.");
+    }
     return res.json();
   }
 
@@ -59,6 +66,10 @@
       body: JSON.stringify(payload || {})
     });
     const data = await res.json();
+    if (res.status === 401 && !url.startsWith("/api/auth/")) {
+      exitToLogin("Session expired. Please sign in.");
+      throw new Error(data.message || "Authentication required.");
+    }
     if (!res.ok && data && data.message) {
       throw new Error(data.message);
     }
@@ -153,8 +164,9 @@
       const statusHtml = a.locked
         ? `<span class="badge badge-danger">LOCKED (${secs}s)</span>`
         : `<span class="badge badge-ok">ACTIVE</span>`;
+      const disabledAttr = currentUser && currentUser.role !== "ADMIN" ? "disabled" : "";
       const actionHtml = a.locked
-        ? `<button class="btn btn-sm btn-secondary" data-unlock="${esc(a.username)}">Unlock</button>`
+        ? `<button class="btn btn-sm btn-secondary" data-unlock="${esc(a.username)}" ${disabledAttr}>Unlock</button>`
         : `<span class="muted-small">—</span>`;
       return `<tr>
         <td class="mono">${esc(a.username)}</td>
@@ -182,9 +194,10 @@
         const statusHtml = ip.blocked
           ? `<span class="badge badge-danger">BLOCKED</span>`
           : `<span class="badge badge-ok">ACTIVE</span>`;
+        const disabledAttr = currentUser && currentUser.role !== "ADMIN" ? "disabled" : "";
         const actionBtn = ip.blocked
-          ? `<button class="btn btn-sm btn-secondary" data-unblock="${esc(ip.ip)}">Unblock</button>`
-          : `<button class="btn btn-sm btn-danger" data-block="${esc(ip.ip)}">Block</button>`;
+          ? `<button class="btn btn-sm btn-secondary" data-unblock="${esc(ip.ip)}" ${disabledAttr}>Unblock</button>`
+          : `<button class="btn btn-sm btn-danger" data-block="${esc(ip.ip)}" ${disabledAttr}>Block</button>`;
         return `<tr>
           <td class="mono">${esc(ip.ip)}</td>
           <td>${ip.failures}</td>
@@ -537,10 +550,11 @@
     if (s.blocklist.length === 0) {
       blBody.innerHTML = `<tr><td colspan="3" class="muted-small">Blocklist is empty.</td></tr>`;
     } else {
+      const disabledAttr = currentUser && currentUser.role !== "ADMIN" ? "disabled" : "";
       blBody.innerHTML = s.blocklist.map(b => `<tr>
         <td class="mono">${esc(b.ip)}</td>
         <td>${esc(b.reason)}</td>
-        <td><button class="btn btn-sm btn-secondary" type="button" data-unblock="${esc(b.ip)}">Unblock</button></td>
+        <td><button class="btn btn-sm btn-secondary" type="button" data-unblock="${esc(b.ip)}" ${disabledAttr}>Unblock</button></td>
       </tr>`).join("");
     }
 
@@ -574,38 +588,47 @@
     // Quick topbar actions
     $("quick-assault-btn").addEventListener("click", () => runScenarioInstant("FULL_ASSAULT"));
     $("quick-reset-btn").addEventListener("click", async () => {
-      stopSimulation("System reset.");
-      await apiPost("/api/admin/reset");
-      sim.rows = [];
-      renderSimTable();
-      $("sim-progress-fill").style.width = "0%";
-      showToast("System reset complete.");
-      await refreshState();
+      try {
+        stopSimulation("System reset.");
+        await apiPost("/api/admin/reset");
+        sim.rows = [];
+        renderSimTable();
+        $("sim-progress-fill").style.width = "0%";
+        showToast("System reset complete.");
+        await refreshState();
+      } catch (err) {
+        showToast(err.message);
+      }
     });
 
     // Delegated clicks for unlock / block / unblock / alert select / fill login
     document.addEventListener("click", async (e) => {
-      const unlockUser = e.target.closest("[data-unlock]");
-      if (unlockUser) {
-        const res = await apiPost("/api/admin/unlock", { username: unlockUser.dataset.unlock });
-        showToast(res.message);
-        await refreshState();
-        return;
-      }
+      try {
+        const unlockUser = e.target.closest("[data-unlock]");
+        if (unlockUser) {
+          const res = await apiPost("/api/admin/unlock", { username: unlockUser.dataset.unlock });
+          showToast(res.message);
+          await refreshState();
+          return;
+        }
 
-      const blockIp = e.target.closest("[data-block]");
-      if (blockIp) {
-        const res = await apiPost("/api/admin/block", { ip: blockIp.dataset.block, reason: "Blocked from dashboard" });
-        showToast(res.message);
-        await refreshState();
-        return;
-      }
+        const blockIp = e.target.closest("[data-block]");
+        if (blockIp) {
+          const res = await apiPost("/api/admin/block", { ip: blockIp.dataset.block, reason: "Blocked from dashboard" });
+          showToast(res.message);
+          await refreshState();
+          return;
+        }
 
-      const unblockIp = e.target.closest("[data-unblock]");
-      if (unblockIp) {
-        const res = await apiPost("/api/admin/unblock", { ip: unblockIp.dataset.unblock });
-        showToast(res.message);
-        await refreshState();
+        const unblockIp = e.target.closest("[data-unblock]");
+        if (unblockIp) {
+          const res = await apiPost("/api/admin/unblock", { ip: unblockIp.dataset.unblock });
+          showToast(res.message);
+          await refreshState();
+          return;
+        }
+      } catch (err) {
+        showToast(err.message);
         return;
       }
 
@@ -718,32 +741,52 @@
 
     // Admin unlock button
     $("unlock-user-btn").addEventListener("click", async () => {
-      const username = $("unlock-user-select").value;
-      const res = await apiPost("/api/admin/unlock", { username });
-      $("admin-feedback").textContent = res.message;
-      await refreshState();
+      try {
+        const username = $("unlock-user-select").value;
+        const res = await apiPost("/api/admin/unlock", { username });
+        $("admin-feedback").textContent = res.message;
+        await refreshState();
+      } catch (err) {
+        $("admin-feedback").textContent = err.message;
+        showToast(err.message);
+      }
     });
 
     // Config checkboxes
     $("cfg-autolock").addEventListener("change", async (e) => {
-      await apiPost("/api/admin/config", { autoLock: e.target.checked });
-      showToast(`Auto-lock ${e.target.checked ? "enabled" : "disabled"}.`);
+      try {
+        await apiPost("/api/admin/config", { autoLock: e.target.checked });
+        showToast(`Auto-lock ${e.target.checked ? "enabled" : "disabled"}.`);
+      } catch (err) {
+        e.target.checked = !e.target.checked;
+        showToast(err.message);
+      }
     });
     $("cfg-autoblock").addEventListener("change", async (e) => {
-      await apiPost("/api/admin/config", { autoBlock: e.target.checked });
-      showToast(`Auto-block ${e.target.checked ? "enabled" : "disabled"}.`);
+      try {
+        await apiPost("/api/admin/config", { autoBlock: e.target.checked });
+        showToast(`Auto-block ${e.target.checked ? "enabled" : "disabled"}.`);
+      } catch (err) {
+        e.target.checked = !e.target.checked;
+        showToast(err.message);
+      }
     });
 
     // Reset button in Admin tab
     $("admin-reset-btn").addEventListener("click", async () => {
       if (!confirm("Clear all logs, alerts, locks and the IP blocklist?")) return;
-      stopSimulation("System reset.");
-      await apiPost("/api/admin/reset");
-      sim.rows = [];
-      renderSimTable();
-      $("sim-progress-fill").style.width = "0%";
-      $("admin-feedback").textContent = "System reset complete.";
-      await refreshState();
+      try {
+        stopSimulation("System reset.");
+        await apiPost("/api/admin/reset");
+        sim.rows = [];
+        renderSimTable();
+        $("sim-progress-fill").style.width = "0%";
+        $("admin-feedback").textContent = "System reset complete.";
+        await refreshState();
+      } catch (err) {
+        $("admin-feedback").textContent = err.message;
+        showToast(err.message);
+      }
     });
 
     // Topbar Twilio pill jumps to Admin & Rules
@@ -791,6 +834,108 @@
     });
   }
 
+  // ---------- Auth Screen ----------
+  function setAuthMode(mode) {
+    authMode = mode;
+    $("auth-tab-login").classList.toggle("active", mode === "login");
+    $("auth-tab-register").classList.toggle("active", mode === "register");
+    $("auth-submit-btn").textContent = mode === "login" ? "Sign In" : "Create Account";
+    $("auth-password").autocomplete = mode === "login" ? "current-password" : "new-password";
+    $("auth-error").classList.add("hidden");
+  }
+
+  function showAuthError(msg) {
+    const el = $("auth-error");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+  }
+
+  function applyRoleUi(user) {
+    currentUser = user;
+    $("user-pill").textContent = `${user.username} · ${user.role}`;
+    const isAdmin = user.role === "ADMIN";
+    $("quick-reset-btn").disabled = !isAdmin;
+    $("quick-reset-btn").title = isAdmin ? "Reset system" : "Admin role required";
+    $("analyst-readonly-banner").classList.toggle("hidden", isAdmin);
+    $("unlock-user-btn").disabled = !isAdmin;
+    $("cfg-autolock").disabled = !isAdmin;
+    $("cfg-autoblock").disabled = !isAdmin;
+    $("admin-reset-btn").disabled = !isAdmin;
+    $("twilio-test-btn").disabled = !isAdmin;
+    document.querySelector("#block-ip-form button[type='submit']").disabled = !isAdmin;
+    document.querySelector("#twilio-form button[type='submit']").disabled = !isAdmin;
+  }
+
+  function exitToLogin(msg) {
+    clearInterval(pollTimerId);
+    pollTimerId = null;
+    stopSimulation("Signed out.");
+    stopReplay();
+    currentUser = null;
+    latestState = null;
+    adminInitialized = false;
+    twilioFormInitialized = false;
+    $("app-shell").classList.add("hidden");
+    $("auth-screen").classList.remove("hidden");
+    if (msg) showAuthError(msg);
+  }
+
+  async function enterDashboard(user) {
+    applyRoleUi(user);
+    $("auth-screen").classList.add("hidden");
+    $("app-shell").classList.remove("hidden");
+    $("auth-error").classList.add("hidden");
+    try {
+      scenarios = await apiGet("/api/scenarios");
+      $("sim-scenario").innerHTML = scenarios
+        .map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`)
+        .join("");
+    } catch {
+      showToast("Failed to load attack scenarios.");
+    }
+    await refreshState();
+    clearInterval(pollTimerId);
+    pollTimerId = setInterval(refreshState, POLL_MS);
+  }
+
+  function initAuthUi() {
+    $("auth-tab-login").addEventListener("click", () => setAuthMode("login"));
+    $("auth-tab-register").addEventListener("click", () => setAuthMode("register"));
+
+    document.querySelectorAll("[data-demo-auth]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        setAuthMode("login");
+        $("auth-username").value = btn.dataset.demoAuth;
+        $("auth-password").value = btn.dataset.demoPass;
+      });
+    });
+
+    $("auth-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      $("auth-error").classList.add("hidden");
+      const username = $("auth-username").value.trim();
+      const password = $("auth-password").value;
+      const endpoint = authMode === "login" ? "/api/auth/login" : "/api/auth/register";
+      try {
+        const res = await apiPost(endpoint, { username, password });
+        $("auth-password").value = "";
+        showToast(res.message || "Signed in.");
+        await enterDashboard(res.user);
+      } catch (err) {
+        showAuthError(err.message);
+      }
+    });
+
+    $("logout-btn").addEventListener("click", async () => {
+      try {
+        await apiPost("/api/auth/logout");
+      } catch {
+        // ignore
+      }
+      exitToLogin("");
+    });
+  }
+
   // ---------- Polling ----------
   async function refreshState() {
     try {
@@ -800,6 +945,7 @@
       pill.innerHTML = `<span class="dot"></span> LIVE`;
       renderState(state);
     } catch {
+      if (!currentUser) return;
       const pill = $("conn-pill");
       pill.className = "pill pill-off";
       pill.innerHTML = `<span class="dot"></span> OFFLINE`;
@@ -809,16 +955,17 @@
   async function boot() {
     initTabs();
     initActions();
+    initAuthUi();
     try {
-      scenarios = await apiGet("/api/scenarios");
-      $("sim-scenario").innerHTML = scenarios
-        .map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`)
-        .join("");
-    } catch (err) {
-      showToast("Failed to load attack scenarios.");
+      const me = await fetch("/api/auth/me", { cache: "no-store" }).then(r => r.json());
+      if (me && me.authenticated && me.user) {
+        await enterDashboard(me.user);
+        return;
+      }
+    } catch {
+      // show login screen
     }
-    await refreshState();
-    setInterval(refreshState, POLL_MS);
+    exitToLogin("");
   }
 
   boot();

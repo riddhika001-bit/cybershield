@@ -7,7 +7,54 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <div class="app-shell">
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L4 5v6c0 5.25 3.4 10.15 8 11.5 4.6-1.35 8-6.25 8-11.5V5l-8-3z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <h1>CyberShield <span class="tag">SOC AUTH</span></h1>
+          <p class="subtitle">Sign in to access the live threat dashboard</p>
+        </div>
+      </div>
+
+      <div class="auth-mode-tabs">
+        <button id="auth-tab-login" class="auth-mode-btn active" type="button">Sign In</button>
+        <button id="auth-tab-register" class="auth-mode-btn" type="button">Create Account</button>
+      </div>
+
+      <form id="auth-form" class="stack-form">
+        <div class="field">
+          <label for="auth-username">Username</label>
+          <input id="auth-username" type="text" placeholder="Enter username" required autocomplete="username">
+        </div>
+        <div class="field">
+          <label for="auth-password">Password</label>
+          <input id="auth-password" type="password" placeholder="Enter password" required autocomplete="current-password">
+        </div>
+        <div id="auth-error" class="auth-error hidden"></div>
+        <button id="auth-submit-btn" class="btn btn-primary" type="submit">Sign In</button>
+      </form>
+
+      <div class="auth-demo-box">
+        <div class="muted-small" style="margin-bottom:6px;">Quick demo sign-in (salted SHA-256 + RBAC):</div>
+        <div class="btn-group">
+          <button class="btn btn-sm btn-secondary" type="button" data-demo-auth="admin" data-demo-pass="Adm!n#2026">
+            Fill Admin (admin)
+          </button>
+          <button class="btn btn-sm btn-secondary" type="button" data-demo-auth="vivek" data-demo-pass="Viv#Pass99">
+            Fill Analyst (vivek)
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
     <header class="topbar">
       <div class="brand">
         <div class="brand-icon" aria-hidden="true">
@@ -26,6 +73,7 @@
         <span id="conn-pill" class="pill pill-live">
           <span class="dot"></span> LIVE
         </span>
+        <span id="user-pill" class="pill pill-user">user</span>
         <button id="twilio-pill-btn" class="pill pill-btn" type="button" title="Configure Twilio alerts">
           Twilio: OFF
         </button>
@@ -34,6 +82,9 @@
         </button>
         <button id="quick-reset-btn" class="btn btn-ghost" type="button">
           Reset
+        </button>
+        <button id="logout-btn" class="btn btn-ghost" type="button">
+          Logout
         </button>
       </div>
     </header>
@@ -393,6 +444,9 @@
 
       <!-- ==================== TAB 6: ADMIN & RULES ==================== -->
       <section id="tab-admin" class="tab-panel">
+        <div id="analyst-readonly-banner" class="rbac-banner hidden">
+          Signed in as <strong>ANALYST</strong> — Admin controls (IP blocklist, account unlock, auto-response, Twilio config, reset) require the <strong>ADMIN</strong> role.
+        </div>
         <div class="two-col">
           <div class="card">
             <div class="card-header">

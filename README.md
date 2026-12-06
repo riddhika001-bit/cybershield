@@ -65,15 +65,25 @@ CyberShield can automatically send real-time SMS or WhatsApp alerts via Twilio's
 
 ---
 
+## Dashboard Authentication & Roles
+
+The localhost dashboard is protected by **session-based authentication** (`HttpOnly; SameSite=Strict` cookies) and **salted SHA-256** password hashing:
+
+- **Sign In / Create Account:** Opening `http://localhost:8080` requires signing in (or registering a new `ANALYST` account).
+- **Brute-force Lockout:** `5` consecutive failed dashboard logins temporarily lock sign-in for `30s`.
+- **Role-Based Access Control (RBAC):**
+  - `ADMIN` (`admin`, `riddhika`): Full access including IP blocklist, account unlock, auto-response toggles, Twilio alerts config, and system reset.
+  - `ANALYST` (`vivek`, `guest`, `john`, newly registered users): View dashboard, run attack simulations, inspect alerts/replay, and test manual logins (`/api/admin/*` returns `403 Forbidden`).
+
 ## Demo Accounts
 
-| Username | Password |
-|---|---|
-| `admin` | `Adm!n#2026` |
-| `riddhika` | `Rid@Cs2026` |
-| `vivek` | `Viv#Pass99` |
-| `guest` | `Guest@123` |
-| `john` | `John$4567` |
+| Username | Password | Role |
+|---|---|---|
+| `admin` | `Adm!n#2026` | `ADMIN` |
+| `riddhika` | `Rid@Cs2026` | `ADMIN` |
+| `vivek` | `Viv#Pass99` | `ANALYST` |
+| `guest` | `Guest@123` | `ANALYST` |
+| `john` | `John$4567` | `ANALYST` |
 
 ---
 
