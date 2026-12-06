@@ -380,8 +380,8 @@ public class WebMain {
         );
         TwilioNotifier.Snapshot updated = twilio.snapshot();
         String msg = updated.isConfigured()
-                ? "Twilio settings saved (" + updated.channel() + ", " + (updated.enabled() ? "enabled" : "disabled") + ")."
-                : "Twilio settings saved (incomplete credentials — fill SID, Token, From, and To to send alerts).";
+                ? "Live Twilio enabled (" + updated.channel() + ", saved locally)."
+                : "Alert preferences saved (running in Sandbox Preview mode until Twilio keys are connected).";
         sendJson(ex, 200, "{\"ok\":true,\"message\":" + JsonUtil.escape(msg) + "}");
     }
 
@@ -389,10 +389,12 @@ public class WebMain {
         if (!requireMethod(ex, "POST")) return;
         if (requireAdmin(ex) == null) return;
         TwilioNotifier.DeliveryRecord rec = twilio.sendTestAlert();
-        boolean ok = "SENT".equals(rec.status());
-        String msg = ok
-                ? "Test " + rec.channel() + " alert sent (" + rec.detail() + ")."
-                : "Twilio test failed: " + rec.detail();
+        boolean ok = !"FAILED".equals(rec.status());
+        String msg = switch (rec.status()) {
+            case "SENT" -> "Live " + rec.channel() + " alert sent (" + rec.detail() + ").";
+            case "SIMULATED" -> "Preview alert dispatched! Connect Twilio keys once to deliver to a real phone.";
+            default -> "Twilio test failed: " + rec.detail();
+        };
         sendJson(ex, ok ? 200 : 400,
                 "{\"ok\":" + ok + ",\"message\":" + JsonUtil.escape(msg) + ",\"record\":" + deliveryRecordJson(rec) + "}");
     }
@@ -410,8 +412,9 @@ public class WebMain {
 
         String name = JsonUtil.str(body, "name");
         String url = JsonUtil.str(body, "url");
+        String alertPhone = JsonUtil.str(body, "alertPhone");
         try {
-            MonitoredSite site = siteMonitor.addSite(session.username(), name, url);
+            MonitoredSite site = siteMonitor.addSite(session.username(), name, url, alertPhone);
             siteMonitor.scanSite(site.siteId, session.username(), session.role() == DashboardAuthService.Role.ADMIN);
             sendJson(ex, 201, "{\"ok\":true,\"message\":\"Website added and initial security scan completed.\",\"site\":"
                     + siteJson(site, System.currentTimeMillis()) + "}");
@@ -730,6 +733,7 @@ public class WebMain {
                 List<TwilioNotifier.DeliveryRecord> twHistory = twilio.getHistory();
                 sb.append("\"twilio\":{")
                   .append("\"configured\":").append(tw.isConfigured()).append(',')
+                  .append("\"mode\":").append(JsonUtil.escape(tw.mode())).append(',')
                   .append("\"enabled\":").append(tw.enabled()).append(',')
                   .append("\"accountSidMasked\":").append(JsonUtil.escape(twilio.maskedAccountSid())).append(',')
                   .append("\"hasAuthToken\":").append(tw.authToken() != null && !tw.authToken().isBlank()).append(',')
@@ -776,6 +780,7 @@ public class WebMain {
               .append("\"ownerUsername\":").append(JsonUtil.escape(s.ownerUsername)).append(',')
               .append("\"name\":").append(JsonUtil.escape(s.name)).append(',')
               .append("\"url\":").append(JsonUtil.escape(s.url)).append(',')
+              .append("\"alertPhone\":").append(JsonUtil.escape(s.alertPhone)).append(',')
               .append("\"ingestKey\":").append(JsonUtil.escape(s.ingestKey)).append(',')
               .append("\"monitoringEnabled\":").append(s.monitoringEnabled).append(',')
               .append("\"lastCheckedAt\":").append(s.lastCheckedAt).append(',')
@@ -864,7 +869,8 @@ public class WebMain {
                 + "\"to\":" + JsonUtil.escape(r.to()) + ","
                 + "\"channel\":" + JsonUtil.escape(r.channel()) + ","
                 + "\"status\":" + JsonUtil.escape(r.status()) + ","
-                + "\"detail\":" + JsonUtil.escape(r.detail())
+                + "\"detail\":" + JsonUtil.escape(r.detail()) + ","
+                + "\"body\":" + JsonUtil.escape(r.body())
                 + "}";
     }
 

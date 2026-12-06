@@ -5,6 +5,8 @@ import model.ThreatLevel;
 import web.JsonUtil;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -23,17 +25,20 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
  * Sends real-time SMS / WhatsApp security alerts via the Twilio REST API using JDK's built-in HttpClient.
- * Zero external dependencies; sends asynchronously on a daemon thread so login/HTTP latency is unaffected.
+ * Works out of the box in Sandbox Preview mode (no manual key setup required) and switches automatically
+ * to Live Twilio mode when credentials are provided via environment variables or saved locally.
  */
 public class TwilioNotifier {
 
     private static final int MAX_HISTORY = 50;
     private static final int MAX_BODY_CHARS = 480;
+    private static final String LOCAL_PROPS_NAME = "twilio.local.properties";
     private static final DateTimeFormatter TIME_FMT =
             DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault());
 
@@ -55,6 +60,14 @@ public class TwilioNotifier {
             return !isBlank(accountSid) && !isBlank(authToken) && !isBlank(fromNumber) && !isBlank(toNumber);
         }
 
+        public boolean hasProviderKeys() {
+            return !isBlank(accountSid) && !isBlank(authToken) && !isBlank(fromNumber);
+        }
+
+        public String mode() {
+            return isConfigured() ? "LIVE" : "PREVIEW";
+        }
+
         public String channel() {
             return (fromNumber != null && fromNumber.toLowerCase().startsWith("whatsapp:"))
                     || (toNumber != null && toNumber.toLowerCase().startsWith("whatsapp:"))
@@ -69,11 +82,13 @@ public class TwilioNotifier {
             String subject,
             String to,
             String channel,
-            String status,
-            String detail
+            String status,      // SENT, SIMULATED, or FAILED
+            String detail,
+            String body
     ) {}
 
     private final Transport transport;
+    private final boolean persistLocal;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "cybershield-twilio");
         t.setDaemon(true);
@@ -85,21 +100,26 @@ public class TwilioNotifier {
     private String authToken = "";
     private String fromNumber = "";
     private String toNumber = "";
-    private boolean enabled = false;
+    private boolean enabled = true;
     private ThreatLevel minLevel = ThreatLevel.HIGH;
 
     public TwilioNotifier() {
-        this(new HttpTwilioTransport());
+        this(new HttpTwilioTransport(), false);
+    }
+
+    private TwilioNotifier(Transport transport, boolean persistLocal) {
+        this.transport = transport;
+        this.persistLocal = persistLocal;
     }
 
     public TwilioNotifier(Transport transport) {
-        this.transport = transport;
+        this(transport, false);
     }
 
-    /** Creates a notifier pre-populated from environment variables or a local .env file. */
+    /** Creates a notifier pre-populated from environment variables, .env, or gitignored local properties. */
     public static TwilioNotifier fromEnvironment() {
-        TwilioNotifier notifier = new TwilioNotifier();
-        Map<String, String> env = loadDotEnv();
+        TwilioNotifier notifier = new TwilioNotifier(new HttpTwilioTransport(), true);
+        Map<String, String> env = loadDotEnvAndProps();
         String sid = pick("TWILIO_ACCOUNT_SID", env);
         String token = pick("TWILIO_AUTH_TOKEN", env);
         String from = pick("TWILIO_FROM_NUMBER", env);
@@ -116,20 +136,25 @@ public class TwilioNotifier {
             }
         }
 
-        boolean configured = !isBlank(sid) && !isBlank(token) && !isBlank(from) && !isBlank(to);
-        boolean en = isBlank(enabledRaw) ? configured : Boolean.parseBoolean(enabledRaw.trim());
-        notifier.configure(sid, token, from, to, en, level);
+        boolean en = isBlank(enabledRaw) ? true : Boolean.parseBoolean(enabledRaw.trim());
+        notifier.applyConfig(sid, token, from, to, en, level, false);
         return notifier;
     }
 
     public synchronized void configure(String accountSid, String authToken, String fromNumber,
                                        String toNumber, boolean enabled, ThreatLevel minLevel) {
+        applyConfig(accountSid, authToken, fromNumber, toNumber, enabled, minLevel, persistLocal);
+    }
+
+    private void applyConfig(String accountSid, String authToken, String fromNumber,
+                             String toNumber, boolean enabled, ThreatLevel minLevel, boolean saveToDisk) {
         if (!isBlank(accountSid)) this.accountSid = accountSid.trim();
         if (!isBlank(authToken)) this.authToken = authToken.trim();
         if (fromNumber != null) this.fromNumber = fromNumber.trim();
         if (toNumber != null) this.toNumber = toNumber.trim();
         this.enabled = enabled;
         if (minLevel != null) this.minLevel = minLevel;
+        if (saveToDisk) saveLocalProps();
     }
 
     public synchronized Snapshot snapshot() {
@@ -146,36 +171,31 @@ public class TwilioNotifier {
         return new ArrayList<>(history);
     }
 
-    /** Asynchronously dispatches an SMS/WhatsApp alert if enabled, configured, and >= minLevel. */
+    /** Asynchronously dispatches an SMS/WhatsApp alert (live Twilio or preview) if enabled and >= minLevel. */
     public void notifyAsync(ThreatAlert alert) {
-        if (alert == null) return;
-        Snapshot cfg = snapshot();
-        if (!cfg.enabled() || !cfg.isConfigured()) return;
-        if (alert.getLevel().compareTo(cfg.minLevel()) < 0) return;
-
-        String body = formatAlertBody(alert);
-        executor.submit(() -> dispatch(cfg, alert.getLevel().name(), alert.getSubject(), body));
+        notifyAsync(alert, null);
     }
 
-    /** Sends an immediate synchronous test message and returns the delivery result. */
+    /** Asynchronously dispatches an alert, optionally targeting a website owner's alert phone number. */
+    public void notifyAsync(ThreatAlert alert, String overrideToNumber) {
+        if (alert == null) return;
+        Snapshot base = snapshot();
+        if (!base.enabled()) return;
+        if (alert.getLevel().compareTo(base.minLevel()) < 0) return;
+
+        String targetTo = !isBlank(overrideToNumber) ? overrideToNumber.trim() : base.toNumber();
+        Snapshot effective = new Snapshot(
+                base.accountSid(), base.authToken(), base.fromNumber(), targetTo, base.enabled(), base.minLevel());
+        String body = formatAlertBody(alert);
+        executor.submit(() -> dispatch(effective, alert.getLevel().name(), alert.getSubject(), body));
+    }
+
+    /** Sends an immediate synchronous test alert (uses Live Twilio if configured, otherwise Sandbox Preview). */
     public DeliveryRecord sendTestAlert() {
         Snapshot cfg = snapshot();
-        if (!cfg.isConfigured()) {
-            DeliveryRecord rec = new DeliveryRecord(
-                    System.currentTimeMillis(),
-                    TIME_FMT.format(Instant.now()),
-                    "TEST",
-                    "Test Notification",
-                    cfg.toNumber(),
-                    cfg.channel(),
-                    "FAILED",
-                    "Twilio credentials incomplete (Account SID, Auth Token, From, and To are required)."
-            );
-            recordHistory(rec);
-            return rec;
-        }
-        String body = "[CyberShield TEST] Twilio integration is active! Security alerts >= "
-                + cfg.minLevel().name() + " will be delivered to this number.";
+        String body = "[CyberShield TEST] Security alerts >= "
+                + cfg.minLevel().name()
+                + " will be dispatched automatically whenever threats are detected.";
         return dispatch(cfg, "TEST", "Test Notification", body);
     }
 
@@ -193,15 +213,25 @@ public class TwilioNotifier {
     private DeliveryRecord dispatch(Snapshot cfg, String level, String subject, String body) {
         long now = System.currentTimeMillis();
         String time = TIME_FMT.format(Instant.ofEpochMilli(now));
+        String recipient = isBlank(cfg.toNumber()) ? "Admin Preview" : cfg.toNumber();
+
+        if (!cfg.isConfigured()) {
+            DeliveryRecord rec = new DeliveryRecord(
+                    now, time, level, subject, recipient, cfg.channel(), "SIMULATED",
+                    "Preview mode (connect Twilio keys once to send to real phone)", body);
+            recordHistory(rec);
+            return rec;
+        }
+
         try {
             String sid = transport.send(cfg, body);
             DeliveryRecord rec = new DeliveryRecord(now, time, level, subject,
-                    cfg.toNumber(), cfg.channel(), "SENT", "SID: " + sid);
+                    recipient, cfg.channel(), "SENT", "SID: " + sid, body);
             recordHistory(rec);
             return rec;
         } catch (Exception e) {
             DeliveryRecord rec = new DeliveryRecord(now, time, level, subject,
-                    cfg.toNumber(), cfg.channel(), "FAILED", e.getMessage());
+                    recipient, cfg.channel(), "FAILED", e.getMessage(), body);
             recordHistory(rec);
             return rec;
         }
@@ -214,21 +244,62 @@ public class TwilioNotifier {
         }
     }
 
+    private void saveLocalProps() {
+        Path target = resolveLocalPropsPath();
+        Properties props = new Properties();
+        props.setProperty("TWILIO_ACCOUNT_SID", accountSid);
+        props.setProperty("TWILIO_AUTH_TOKEN", authToken);
+        props.setProperty("TWILIO_FROM_NUMBER", fromNumber);
+        props.setProperty("TWILIO_TO_NUMBER", toNumber);
+        props.setProperty("TWILIO_MIN_LEVEL", minLevel.name());
+        props.setProperty("TWILIO_ENABLED", String.valueOf(enabled));
+        try (OutputStream os = Files.newOutputStream(target)) {
+            props.store(os, "CyberShield local Twilio config (gitignored)");
+        } catch (IOException ignored) {
+            // keep in-memory config even if filesystem is read-only
+        }
+    }
+
+    private static Path resolveLocalPropsPath() {
+        if (Files.isDirectory(Paths.get("CyberShield"))) {
+            return Paths.get("CyberShield", LOCAL_PROPS_NAME);
+        }
+        return Paths.get(LOCAL_PROPS_NAME);
+    }
+
     private static String pick(String key, Map<String, String> dotEnv) {
         String val = System.getenv(key);
         if (!isBlank(val)) return val;
         return dotEnv.getOrDefault(key, "");
     }
 
-    private static Map<String, String> loadDotEnv() {
+    private static Map<String, String> loadDotEnvAndProps() {
         Map<String, String> map = new LinkedHashMap<>();
-        Path[] candidates = {
+        Path[] propCandidates = {
+                Paths.get(LOCAL_PROPS_NAME),
+                Paths.get("CyberShield", LOCAL_PROPS_NAME),
+                Paths.get("..", LOCAL_PROPS_NAME)
+        };
+        for (Path p : propCandidates) {
+            if (!Files.isRegularFile(p)) continue;
+            Properties props = new Properties();
+            try (InputStream is = Files.newInputStream(p)) {
+                props.load(is);
+                for (String k : props.stringPropertyNames()) {
+                    map.putIfAbsent(k, props.getProperty(k, ""));
+                }
+            } catch (IOException ignored) {
+                // ignore unreadable props
+            }
+        }
+
+        Path[] envCandidates = {
                 Paths.get(".env"),
                 Paths.get(".env.local"),
                 Paths.get("CyberShield", ".env"),
                 Paths.get("..", ".env")
         };
-        for (Path p : candidates) {
+        for (Path p : envCandidates) {
             if (!Files.isRegularFile(p)) continue;
             try {
                 for (String line : Files.readAllLines(p, StandardCharsets.UTF_8)) {

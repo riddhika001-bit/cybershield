@@ -634,35 +634,44 @@ Content-Type: application/json
 
     const badge = $("twilio-status-badge");
     const pill = $("twilio-pill-btn");
-    if (tw.configured && tw.enabled) {
-      badge.textContent = `ENABLED (${tw.channel})`;
-      badge.className = "badge badge-ok";
-      pill.textContent = `Twilio: ${tw.channel} ON`;
-      pill.className = "pill pill-btn pill-live";
-    } else if (tw.configured) {
-      badge.textContent = "DISABLED";
+    if (!tw.enabled) {
+      badge.textContent = "PAUSED";
       badge.className = "badge badge-warn";
       pill.textContent = "Twilio: PAUSED";
       pill.className = "pill pill-btn";
+    } else if (tw.configured) {
+      badge.textContent = `LIVE TWILIO (${tw.channel})`;
+      badge.className = "badge badge-ok";
+      pill.textContent = `Twilio: LIVE (${tw.channel})`;
+      pill.className = "pill pill-btn pill-live";
     } else {
-      badge.textContent = "NOT CONFIGURED";
-      badge.className = "badge badge-muted";
-      pill.textContent = "Twilio: OFF";
-      pill.className = "pill pill-btn";
+      badge.textContent = "SANDBOX PREVIEW";
+      badge.className = "badge badge-info";
+      pill.textContent = "Twilio: PREVIEW";
+      pill.className = "pill pill-btn pill-live";
     }
 
-    $("twilio-channel-label").textContent = `Channel: ${tw.channel || "SMS"}`;
-    const histBody = $("twilio-history-tbody");
+    $("twilio-channel-label").textContent = `Mode: ${tw.mode || "PREVIEW"} • Channel: ${tw.channel || "SMS"}`;
+    const feedEl = $("twilio-feed-list");
     if (!tw.history || tw.history.length === 0) {
-      histBody.innerHTML = `<tr><td colspan="5" class="muted-small">No Twilio alerts dispatched yet.</td></tr>`;
+      feedEl.innerHTML = `<div class="muted-small">No alerts dispatched yet. Click "Send Test Alert" or run an attack to see automatic SMS/WhatsApp dispatches here.</div>`;
     } else {
-      histBody.innerHTML = tw.history.map(r => `<tr>
-        <td class="mono">${esc(r.time)}</td>
-        <td><span class="badge ${r.level === "TEST" ? "badge-info" : levelBadgeClass(r.level)}">${esc(r.level)}</span></td>
-        <td class="mono">${esc(r.to)}</td>
-        <td><span class="badge ${r.status === "SENT" ? "badge-ok" : "badge-danger"}">${esc(r.status)}</span></td>
-        <td class="mono">${esc(r.detail)}</td>
-      </tr>`).join("");
+      feedEl.innerHTML = tw.history.map(r => {
+        const stCls = r.status === "SENT" ? "badge-ok" : r.status === "SIMULATED" ? "badge-info" : "badge-danger";
+        const lvlCls = r.level === "TEST" ? "badge-info" : levelBadgeClass(r.level);
+        return `<div class="twilio-msg-card">
+          <div class="twilio-msg-top">
+            <div class="btn-group">
+              <span class="badge ${lvlCls}">${esc(r.level)}</span>
+              <span class="badge ${stCls}">${esc(r.status)}</span>
+              <span class="mono muted-small">${esc(r.channel)} &rarr; ${esc(r.to)}</span>
+            </div>
+            <span class="mono muted-small">${esc(r.time)}</span>
+          </div>
+          <div class="twilio-msg-body">${esc(r.body || r.subject)}</div>
+          <div class="muted-small" style="margin-top:5px;">${esc(r.detail)}</div>
+        </div>`;
+      }).join("");
     }
   }
 
@@ -834,10 +843,12 @@ Content-Type: application/json
       try {
         const res = await apiPost("/api/sites/add", {
           name: $("site-name-input").value.trim(),
-          url: $("site-url-input").value.trim()
+          url: $("site-url-input").value.trim(),
+          alertPhone: $("site-phone-input").value.trim()
         });
         $("site-name-input").value = "";
         $("site-url-input").value = "";
+        $("site-phone-input").value = "";
         if (res.site) selectedSiteId = res.site.siteId;
         $("site-form-feedback").textContent = res.message;
         showToast(res.message);

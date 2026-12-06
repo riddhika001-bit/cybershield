@@ -1,6 +1,8 @@
 .env
 .env.*
 *.env
+*.local.properties
+twilio.local.properties
 .vscode/
 CyberShield/.vscode/
 CyberShield/bin/

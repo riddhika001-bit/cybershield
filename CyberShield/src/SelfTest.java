@@ -170,6 +170,11 @@ public class SelfTest {
                 !sent.isEmpty() && sent.get(0).contains("Account admin") && sent.get(0).contains("locked"));
         TwilioNotifier.DeliveryRecord testRec = notifier.sendTestAlert();
         check("twilio test alert succeeds via transport", "SENT".equals(testRec.status()) && "WhatsApp".equals(testRec.channel()));
+
+        TwilioNotifier previewNotifier = new TwilioNotifier();
+        TwilioNotifier.DeliveryRecord previewRec = previewNotifier.sendTestAlert();
+        check("twilio preview mode works without credentials",
+                "SIMULATED".equals(previewRec.status()) && previewRec.body().contains("CyberShield TEST"));
     }
 
     static void jsonParserHandlesNestedTwilioPayload() {

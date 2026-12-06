@@ -53,10 +53,11 @@ Or `CyberShield\run.bat test` / `./CyberShield/run.sh test`.
 
 ## Twilio SMS / WhatsApp Alert Integration
 
-CyberShield can automatically send real-time SMS or WhatsApp alerts via Twilio's REST API (using Java 21's built-in `HttpClient` with zero external libraries) whenever a `ThreatAlert` meets your configured severity threshold (`LOW`, `MEDIUM`, `HIGH`, or `CRITICAL`).
+CyberShield dispatches real-time SMS / WhatsApp threat alerts automatically whenever a `ThreatAlert` meets your severity threshold (`LOW`, `MEDIUM`, `HIGH`, or `CRITICAL`):
 
-1. Set environment variables (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `TWILIO_TO_NUMBER`, optional `TWILIO_MIN_LEVEL=HIGH`) before starting the server, **or**
-2. Configure credentials live in the **Admin & Rules -> Twilio SMS / WhatsApp Alerts** section of the localhost dashboard and click **Send Test Alert** to verify delivery.
+- **Sandbox Preview Mode (Default):** Works out of the box with zero API key setup — every alert appears in the **Admin & Rules -> Live SMS / WhatsApp Dispatch Feed** with the exact formatted message preview (`SIMULATED`).
+- **Live Twilio Mode:** Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, and `TWILIO_TO_NUMBER` via environment variables **or** save them once inside **Admin & Rules -> Connect Live Twilio Keys** (stored locally in gitignored `twilio.local.properties`) to deliver real SMS/WhatsApp messages.
+- **Per-Website Alert Routing:** Users can optionally enter an alert phone number when adding a website in **My Websites** without needing any Twilio credentials.
 
 ---
 

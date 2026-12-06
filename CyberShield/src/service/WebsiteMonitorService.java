@@ -22,7 +22,7 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 
 /**
  * Monitors user-submitted websites for both immediate security posture issues (HTTPS, security headers,
@@ -66,6 +66,7 @@ public class WebsiteMonitorService {
         public final String url;
         public final String ingestKey;
         public final long createdAt;
+        public final String alertPhone;
         public final AuthService siteAuth = new AuthService();
 
         public boolean monitoringEnabled = true;
@@ -78,12 +79,14 @@ public class WebsiteMonitorService {
         public List<SiteFinding> scanFindings = new ArrayList<>();
         public final List<SiteFinding> threatFeed = new ArrayList<>();
 
-        MonitoredSite(String siteId, String ownerUsername, String name, String url, String ingestKey, long createdAt) {
+        MonitoredSite(String siteId, String ownerUsername, String name, String url,
+                      String ingestKey, String alertPhone, long createdAt) {
             this.siteId = siteId;
             this.ownerUsername = ownerUsername;
             this.name = name;
             this.url = url;
             this.ingestKey = ingestKey;
+            this.alertPhone = alertPhone == null ? "" : alertPhone.trim();
             this.createdAt = createdAt;
             this.httpsEnabled = url.toLowerCase().startsWith("https://");
         }
@@ -105,7 +108,7 @@ public class WebsiteMonitorService {
     private final SiteProbe probe;
     private final AttackSimulator simulator = new AttackSimulator();
     private final Map<String, MonitoredSite> sites = new LinkedHashMap<>();
-    private final List<Consumer<ThreatAlert>> globalAlertListeners = new ArrayList<>();
+    private final List<BiConsumer<ThreatAlert, String>> globalAlertListeners = new ArrayList<>();
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "cybershield-site-monitor");
         t.setDaemon(true);
@@ -121,7 +124,7 @@ public class WebsiteMonitorService {
         this.probe = probe;
     }
 
-    public void addGlobalAlertListener(Consumer<ThreatAlert> listener) {
+    public void addGlobalAlertListener(BiConsumer<ThreatAlert, String> listener) {
         synchronized (globalAlertListeners) {
             globalAlertListeners.add(listener);
         }
@@ -137,6 +140,10 @@ public class WebsiteMonitorService {
     }
 
     public synchronized MonitoredSite addSite(String ownerUsername, String rawName, String rawUrl) {
+        return addSite(ownerUsername, rawName, rawUrl, "");
+    }
+
+    public synchronized MonitoredSite addSite(String ownerUsername, String rawName, String rawUrl, String alertPhone) {
         String cleanUrl = normalizeAndValidateUrl(rawUrl);
         String owner = ownerUsername == null ? "" : ownerUsername.trim().toLowerCase();
         if (owner.isEmpty()) throw new IllegalArgumentException("Owner username is required.");
@@ -146,7 +153,7 @@ public class WebsiteMonitorService {
         String siteId = "site-" + (nextId++);
         String ingestKey = PasswordUtil.newToken().substring(0, 24);
 
-        MonitoredSite site = new MonitoredSite(siteId, owner, name, cleanUrl, ingestKey, System.currentTimeMillis());
+        MonitoredSite site = new MonitoredSite(siteId, owner, name, cleanUrl, ingestKey, alertPhone, System.currentTimeMillis());
         site.siteAuth.addAlertListener(alert -> {
             site.addFeedItem(new SiteFinding(
                     alert.getTimestamp(),
@@ -156,7 +163,7 @@ public class WebsiteMonitorService {
                     "[" + site.name + "] " + alert.getType().getLabel() + " (" + alert.getSubject() + ")",
                     alert.getExplanation() + " | Action: " + alert.getAction()
             ));
-            notifyGlobalAlert(alert);
+            notifyGlobalAlert(alert, site.alertPhone);
         });
 
         sites.put(siteId, site);
@@ -290,13 +297,13 @@ public class WebsiteMonitorService {
         return result;
     }
 
-    private void notifyGlobalAlert(ThreatAlert alert) {
-        List<Consumer<ThreatAlert>> copy;
+    private void notifyGlobalAlert(ThreatAlert alert, String alertPhone) {
+        List<BiConsumer<ThreatAlert, String>> copy;
         synchronized (globalAlertListeners) {
             copy = new ArrayList<>(globalAlertListeners);
         }
-        for (Consumer<ThreatAlert> l : copy) {
-            l.accept(alert);
+        for (BiConsumer<ThreatAlert, String> l : copy) {
+            l.accept(alert, alertPhone);
         }
     }
 
