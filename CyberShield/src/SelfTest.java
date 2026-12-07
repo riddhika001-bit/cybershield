@@ -47,6 +47,7 @@ public class SelfTest {
         saltedPasswordHashingWorks();
         dashboardAuthSessionAndRbac();
         websiteMonitorIsolationScanAndIngest();
+        securityHardeningSsrfAndIngestRateLimit();
         persistenceSurvivesRestart();
         scanFindingsDeduplicateAndWebhookNotifies();
 
@@ -190,19 +191,31 @@ public class SelfTest {
     }
 
     static void saltedPasswordHashingWorks() {
-        byte[] s1 = PasswordUtil.newSalt();
-        byte[] s2 = PasswordUtil.newSalt();
-        byte[] h1 = PasswordUtil.hash("Pass@123", s1);
-        byte[] h2 = PasswordUtil.hash("Pass@123", s2);
-        check("different salts produce different SHA-256 hashes", !java.util.Arrays.equals(h1, h2));
+        String h1 = PasswordUtil.hashPassword("Pass@123");
+        String h2 = PasswordUtil.hashPassword("Pass@123");
+        check("PBKDF2 hashes start with pbkdf2: and use distinct random salts",
+                h1.startsWith("pbkdf2:") && h2.startsWith("pbkdf2:") && !h1.equals(h2));
+        check("PasswordUtil verifies valid password in constant time",
+                PasswordUtil.verifyPassword("Pass@123", h1));
+        check("PasswordUtil rejects wrong password",
+                !PasswordUtil.verifyPassword("WrongPass", h1));
+
+        byte[] legacySalt = PasswordUtil.newSalt();
+        byte[] legacyHash = PasswordUtil.legacySha256("Legacy@9", legacySalt);
+        check("legacy SHA-256 verification remains compatible for migration",
+                PasswordUtil.verifyLegacySha256("Legacy@9", legacySalt, legacyHash));
 
         UserAccount acc = new UserAccount("tester", "Pass@123");
-        check("UserAccount verifies correct password via salted hash", acc.checkPassword("Pass@123"));
+        check("UserAccount verifies correct password via PBKDF2 hash", acc.checkPassword("Pass@123"));
         check("UserAccount rejects wrong password", !acc.checkPassword("WrongPass"));
     }
 
     static void dashboardAuthSessionAndRbac() {
         DashboardAuthService dash = new DashboardAuthService();
+        check("demo USER accounts are not seeded in Real Mode", !dash.login("vivek", "vivek123", T0).ok());
+        dash.ensureDemoUsersSeeded();
+        check("demo USER accounts seed when Demo Mode enables", dash.login("vivek", "vivek123", T0).ok());
+
         DashboardAuthService.LoginOutcome adminLogin = dash.login("admin", "admin123", T0);
         check("admin logs in with ADMIN role",
                 adminLogin.ok() && adminLogin.session().role() == DashboardAuthService.Role.ADMIN);
@@ -252,6 +265,25 @@ public class SelfTest {
         check("external webhook ingest detects BRUTE_FORCE on user website",
                 hasAlert(s1.siteAuth, ThreatType.BRUTE_FORCE));
         check("other user's website remains clean", s2.siteAuth.getAlerts().isEmpty());
+    }
+
+    static void securityHardeningSsrfAndIngestRateLimit() {
+        check("SSRF filter rejects loopback 127.0.0.1", !WebsiteMonitorService.isSafeUrl("http://127.0.0.1:8080/api/state"));
+        check("SSRF filter rejects localhost", !WebsiteMonitorService.isSafeUrl("http://localhost:8080/"));
+        check("SSRF filter rejects private RFC1918", !WebsiteMonitorService.isSafeUrl("http://192.168.1.50/admin"));
+        check("SSRF filter rejects cloud metadata link-local", !WebsiteMonitorService.isSafeUrl("http://169.254.169.254/latest/meta-data/"));
+        check("SSRF filter rejects non-HTTP scheme", !WebsiteMonitorService.isSafeUrl("file:///etc/passwd"));
+        check("SSRF filter allows public HTTPS URL", WebsiteMonitorService.isSafeUrl("https://example.com/login"));
+        check("local target override allows localhost only when opted in",
+                "http://localhost:3000/".equals(WebsiteMonitorService.normalizeAndValidateUrl("http://localhost:3000/", true)));
+
+        WebsiteMonitorService monitor = new WebsiteMonitorService(url -> new WebsiteMonitorService.ScanResult(
+                true, 200, 10, true, 90, List.of(), null));
+        for (int i = 0; i < 5; i++) {
+            check("ingest limiter allows attempt " + i, monitor.allowIngest("site-1", T0 + i * 100L, 5));
+        }
+        check("ingest limiter rejects 6th attempt in same 60s window", !monitor.allowIngest("site-1", T0 + 1000L, 5));
+        check("ingest limiter resets after 60s window slides", monitor.allowIngest("site-1", T0 + 61_000L, 5));
     }
 
     static void persistenceSurvivesRestart() {

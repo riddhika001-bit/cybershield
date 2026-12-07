@@ -101,9 +101,8 @@ evidence events, and the action taken.
 - Thresholds, window size, lock time: `service/SecurityConfig.java`
 - Risk weights: `dsa/RiskCalculator.java`
 - New attack scenario: add an enum value and a method in `simulation/AttackSimulator.java`
-- Ideas: save users/logs to a file, add password hashing (SHA-256 + salt), export alerts to CSV,
-  add a chart of failures per second on the dashboard.
 
 ## Notes
-- Passwords are stored in plain text only because this is a demo. A real system must store salted hashes.
+- Account passwords are hashed with `PBKDF2WithHmacSHA256` (`210,000` iterations, 16-byte random salt, constant-time `MessageDigest.isEqual` check).
+- The `5`-failure/`30s` lockout rule is reversible for demo visibility; in production it should be paired with per-IP throttling or step-up verification so attackers cannot intentionally lock out known usernames.
 - Attacker IPs in the simulator use the reserved documentation ranges (192.0.2.x, 198.51.100.x, 203.0.113.x).

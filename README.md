@@ -78,11 +78,11 @@ CyberShield dispatches real-time SMS / WhatsApp threat alerts automatically when
 
 The localhost dashboard is protected by **session-based authentication** (`HttpOnly; SameSite=Strict` cookies) and **salted SHA-256** password hashing:
 
-- **Sign In / Create Account:** Opening `http://localhost:8080` requires signing in (or registering a new `USER` account).
+- **Sign In / Create Account:** Opening `http://localhost:8080` requires signing in (or registering a new `USER` account). Passwords are hashed with **PBKDF2-HMAC-SHA256** (`210,000` iterations, 16-byte random salt, constant-time verification).
 - **Brute-force Lockout:** `5` consecutive failed dashboard logins temporarily lock sign-in for `30s`.
 - **Two Login Roles:**
-  - **`USER`** (`vivek`, `guest`, `john`, newly registered users): Opens the **My Websites** portal where the user can submit their own website URL, run security header/HTTPS/availability scans, enable **60s continuous background monitoring**, test attack scenarios against their website, or connect their live website via `POST /api/sites/ingest` (`siteId` + `ingestKey`) to detect future login threats. Users only see their own websites.
-  - **`ADMIN`** (`admin`, `riddhika`): Sees **everything** across the platform — the global SOC Dashboard, **All User Websites** (every user's registered websites and detected threats), Attack Simulation, Threat Alerts, Attack Replay, Manual Login, IP Blocklist, Twilio alerts config, and system reset.
+  - **`USER`** (`vivek`, `guest`, `john` when Demo Mode is enabled, plus newly registered users): Opens the **My Websites** portal where the user can submit their own website URL, run security header/HTTPS/availability scans, enable **60s continuous background monitoring**, test attack scenarios against their website, connect their live website via `POST /api/sites/ingest` (`siteId` + `ingestKey`), and investigate or export their own site events in the **Investigation Center**. Users only see their own websites.
+  - **`ADMIN`** (`admin`, `riddhika`): Sees **everything** across the platform — the global SOC Dashboard, **All User Websites**, **Investigation Center (SOC)** search/pivoting + Actor Dossiers + CSV Export, Threat Alerts, Attack Replay, Manual Login, IP Blocklist, Twilio/Webhook alerts config, and system reset.
 
 ## Demo Accounts
 
@@ -147,5 +147,8 @@ CyberShield/
 
 ## Notes
 
-- Demo passwords are stored in plain text solely for educational demonstration.
+- **Password storage:** All account passwords (`UserAccount` and `DashboardAuthService`) are hashed using `PBKDF2WithHmacSHA256` (`210,000` iterations, 16-byte salt) and verified in constant time via `MessageDigest.isEqual`. Existing legacy SHA-256 entries upgrade automatically on login.
+- **SSRF protection:** Both the website scanner and outbound webhook client allow only `http`/`https`, resolve host DNS before connecting, block loopback/private/link-local/CGNAT/ULA ranges, and disable automatic HTTP redirects (`HttpClient.Redirect.NEVER`). Set `CYBERSHIELD_ALLOW_LOCAL_TARGETS=true` only when testing against local targets in development.
+- **Ingest protection:** `/api/sites/ingest` enforces a `16 KB` request body cap (`413`), a `120` requests/min sliding-window rate limit per `siteId` (`429`), strict username validation, and prefers socket remote IPs unless `CYBERSHIELD_TRUST_PROXY=true`.
+- **Demo accounts & lockout trade-off:** Demo `USER` accounts (`vivek`, `guest`, `john`) are seeded only when **Demo Mode** is enabled. Note that the `5`-failure/`30s` account lockout rule acts as a demo security defense and introduces an intentional trade-off: an unauthenticated attacker knowing a valid username could trigger temporary lockouts for that user unless paired with IP throttling or MFA.
 - Attack simulator IPs use reserved documentation ranges (`192.0.2.x`, `198.51.100.x`, `203.0.113.x`).

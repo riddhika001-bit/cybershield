@@ -233,12 +233,15 @@ public class WebhookNotifier {
     private static final class HttpWebhookTransport implements Transport {
         private final HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(6))
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
 
         @Override
         public int postJson(String url, String jsonBody) throws Exception {
+            URI uri = URI.create(url);
+            WebsiteMonitorService.verifyPublicHostDns(uri.getHost());
             HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
+                    .uri(uri)
                     .timeout(Duration.ofSeconds(8))
                     .header("Content-Type", "application/json")
                     .header("User-Agent", "CyberShield-Webhook/1.0")

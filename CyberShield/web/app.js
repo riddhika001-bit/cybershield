@@ -17,6 +17,7 @@
   let selectedSiteId = null;
   let demoModeEnabled = false;
   let webhookFormInitialized = false;
+  let invPivot = "";
 
   // App-level attack simulation state so switching tabs keeps running smoothly
   const sim = {
@@ -120,10 +121,8 @@
     document.querySelectorAll(".tab").forEach(btn => {
       btn.addEventListener("click", () => {
         const target = btn.dataset.tab;
-        document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t === btn));
-        document.querySelectorAll(".tab-panel").forEach(p => {
-          p.classList.toggle("active", p.id === "tab-" + target);
-        });
+        activateTab(target);
+        if (target === "investigate" && currentUser) loadInvestigation();
       });
     });
   }
@@ -131,6 +130,13 @@
   // ---------- Render State ----------
   function renderState(s) {
     latestState = s;
+
+    demoModeEnabled = Boolean(s.config && s.config.demoMode);
+    applyDemoModeUi();
+
+    renderWebsites(s.sites || []);
+    populateInvestigateSources(s.sites || []);
+    if (!currentUser || currentUser.role !== "ADMIN" || !s.health || !s.stats) return;
 
     // Health gauge
     const score = s.health.score;
@@ -233,12 +239,6 @@
         <td><span class="badge ${outcomeBadgeClass(e.outcome)}">${esc(e.outcome)}</span></td>
       </tr>`).join("");
     }
-
-    demoModeEnabled = Boolean(s.config && s.config.demoMode);
-    applyDemoModeUi();
-
-    renderWebsites(s.sites || []);
-    if (!currentUser || currentUser.role !== "ADMIN") return;
 
     renderAdminSitesOverview(s.sites || []);
     renderAlerts(s.alerts);
@@ -760,6 +760,145 @@ Content-Type: application/json
     renderWebhook(s.webhook);
   }
 
+  // ---------- Threat Investigation Center & CSV Export ----------
+  function populateInvestigateSources(sites) {
+    const sel = $("inv-source");
+    if (!sel) return;
+    const prev = sel.value || "ALL";
+    const isAdmin = currentUser && currentUser.role === "ADMIN";
+    let html = `<option value="ALL">All Sources</option>`;
+    if (isAdmin) html += `<option value="GLOBAL">Global CyberShield Auth</option>`;
+    for (const site of sites) {
+      html += `<option value="${esc(site.siteId)}">${esc(site.name)}</option>`;
+    }
+    sel.innerHTML = html;
+    if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  }
+
+  function investigateQueryString(includePivot) {
+    const params = new URLSearchParams();
+    const q = ($("inv-query") ? $("inv-query").value : "").trim();
+    const source = $("inv-source") ? $("inv-source").value : "ALL";
+    const level = $("inv-level") ? $("inv-level").value : "ALL";
+    const outcome = $("inv-outcome") ? $("inv-outcome").value : "ALL";
+    if (q) params.set("q", q);
+    if (source && source !== "ALL") params.set("source", source);
+    if (level && level !== "ALL") params.set("level", level);
+    if (outcome && outcome !== "ALL") params.set("outcome", outcome);
+    if (includePivot && invPivot) params.set("pivot", invPivot);
+    return params.toString();
+  }
+
+  function downloadCsv(endpoint, query) {
+    window.location.href = query ? `${endpoint}?${query}` : endpoint;
+  }
+
+  async function loadInvestigation() {
+    try {
+      const qs = investigateQueryString(true);
+      const data = await apiGet(qs ? `/api/investigate?${qs}` : "/api/investigate");
+      renderInvestigation(data);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderInvestigation(data) {
+    const isAdmin = currentUser && currentUser.role === "ADMIN";
+    const topIps = data.topIps || [];
+    $("inv-top-ips-tbody").innerHTML = topIps.length
+      ? topIps.map(r => `<tr>
+          <td class="mono">${esc(r.ip)} ${r.blocked ? `<span class="badge badge-danger">BLOCKED</span>` : ""}</td>
+          <td>${r.attempts}</td>
+          <td>${r.failures + r.rejected}</td>
+          <td class="muted-small">${esc((r.sources || []).join(", "))}</td>
+          <td><button class="btn btn-sm btn-secondary" type="button" data-investigate-pivot="ip:${esc(r.ip)}">Investigate</button></td>
+        </tr>`).join("")
+      : `<tr><td colspan="5" class="muted-small">No IP activity in view.</td></tr>`;
+
+    const topUsers = data.topUsers || [];
+    $("inv-top-users-tbody").innerHTML = topUsers.length
+      ? topUsers.map(r => `<tr>
+          <td class="mono">${esc(r.username)}</td>
+          <td>${r.attempts}</td>
+          <td>${r.failures}</td>
+          <td>${r.distinctIps}</td>
+          <td><button class="btn btn-sm btn-secondary" type="button" data-investigate-pivot="user:${esc(r.username)}">Investigate</button></td>
+        </tr>`).join("")
+      : `<tr><td colspan="5" class="muted-small">No account activity in view.</td></tr>`;
+
+    const alerts = data.alerts || [];
+    $("inv-alerts-count").textContent = `${data.totalAlerts || 0} matched`;
+    $("inv-alerts-tbody").innerHTML = alerts.length
+      ? alerts.map(a => `<tr>
+          <td class="mono">${esc(a.time)}</td>
+          <td>${esc(a.sourceName)}</td>
+          <td><span class="badge ${levelBadgeClass(a.level)}">${esc(a.level)}</span></td>
+          <td class="mono">${esc(a.subject)}</td>
+          <td class="muted-small"><strong>${esc(a.typeLabel)}</strong> — ${esc(a.explanation)}</td>
+        </tr>`).join("")
+      : `<tr><td colspan="5" class="muted-small">No matching alerts.</td></tr>`;
+
+    const events = data.events || [];
+    $("inv-events-count").textContent = `${data.totalEvents || 0} matched`;
+    $("inv-events-tbody").innerHTML = events.length
+      ? events.map(ev => `<tr>
+          <td class="mono">${esc(ev.time)}</td>
+          <td>${esc(ev.sourceName)}</td>
+          <td class="mono"><button class="link-btn" type="button" data-investigate-pivot="user:${esc(ev.username)}">${esc(ev.username)}</button></td>
+          <td class="mono"><button class="link-btn" type="button" data-investigate-pivot="ip:${esc(ev.ip)}">${esc(ev.ip)}</button></td>
+          <td><span class="badge ${outcomeBadgeClass(ev.outcome)}">${esc(ev.outcome)}</span></td>
+        </tr>`).join("")
+      : `<tr><td colspan="5" class="muted-small">No matching login events.</td></tr>`;
+
+    const d = data.dossier;
+    const card = $("inv-dossier-card");
+    if (!d) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.classList.remove("hidden");
+    const isIpDossier = (d.kind || "").toUpperCase() === "IP";
+    $("inv-dossier-title").textContent = `${isIpDossier ? "IP" : "Account"} Dossier: ${d.entity}`;
+    const peerLabel = isIpDossier ? "Targeted Usernames" : "Source IPs";
+    $("inv-dossier-meta").textContent = `Sources: ${(d.sources || []).join(", ") || "none"} · ${peerLabel}: ${(d.peers || []).join(", ") || "none"}`;
+    $("dos-attempts").textContent = d.attempts;
+    $("dos-failures").textContent = d.failures;
+    $("dos-rejected").textContent = d.rejected;
+
+    let actionsHtml = `<button id="dos-clear-btn" class="btn btn-sm btn-ghost" type="button">Close Dossier</button>`;
+    if (isAdmin && isIpDossier) {
+      actionsHtml = (d.blocked
+        ? `<button class="btn btn-sm btn-secondary" type="button" data-unblock="${esc(d.entity)}">Unblock IP</button>`
+        : `<button class="btn btn-sm btn-danger" type="button" data-block="${esc(d.entity)}">Block IP</button>`) + actionsHtml;
+    } else if (isAdmin && (d.kind || "").toUpperCase() === "USER") {
+      actionsHtml = `<button class="btn btn-sm btn-secondary" type="button" data-unlock="${esc(d.entity)}">Unlock Account</button>` + actionsHtml;
+    }
+    $("inv-dossier-actions").innerHTML = actionsHtml;
+    $("dos-clear-btn").addEventListener("click", () => {
+      invPivot = "";
+      loadInvestigation();
+    });
+
+    $("dos-alerts-tbody").innerHTML = (d.alerts && d.alerts.length)
+      ? d.alerts.map(a => `<tr>
+          <td class="mono">${esc(a.time)}</td>
+          <td>${esc(a.sourceName)}</td>
+          <td><span class="badge ${levelBadgeClass(a.level)}">${esc(a.level)}</span></td>
+          <td class="muted-small"><strong>${esc(a.typeLabel)}</strong> (${esc(a.action)})</td>
+        </tr>`).join("")
+      : `<tr><td colspan="4" class="muted-small">No correlated alerts.</td></tr>`;
+
+    $("dos-events-tbody").innerHTML = (d.events && d.events.length)
+      ? d.events.map(ev => `<tr>
+          <td class="mono">${esc(ev.time)}</td>
+          <td>${esc(ev.sourceName)}</td>
+          <td class="mono">${esc(isIpDossier ? ev.username : ev.ip)}</td>
+          <td><span class="badge ${outcomeBadgeClass(ev.outcome)}">${esc(ev.outcome)}</span></td>
+        </tr>`).join("")
+      : `<tr><td colspan="4" class="muted-small">No recent events.</td></tr>`;
+  }
+
   function renderWebhook(wh) {
     if (!wh) return;
     if (!webhookFormInitialized) {
@@ -819,6 +958,7 @@ Content-Type: application/json
           const res = await apiPost("/api/admin/unlock", { username: unlockUser.dataset.unlock });
           showToast(res.message);
           await refreshState();
+          if ($("tab-investigate").classList.contains("active")) await loadInvestigation();
           return;
         }
 
@@ -827,6 +967,7 @@ Content-Type: application/json
           const res = await apiPost("/api/admin/block", { ip: blockIp.dataset.block, reason: "Blocked from dashboard" });
           showToast(res.message);
           await refreshState();
+          if ($("tab-investigate").classList.contains("active")) await loadInvestigation();
           return;
         }
 
@@ -835,6 +976,15 @@ Content-Type: application/json
           const res = await apiPost("/api/admin/unblock", { ip: unblockIp.dataset.unblock });
           showToast(res.message);
           await refreshState();
+          if ($("tab-investigate").classList.contains("active")) await loadInvestigation();
+          return;
+        }
+
+        const pivotBtn = e.target.closest("[data-investigate-pivot]");
+        if (pivotBtn) {
+          invPivot = pivotBtn.dataset.investigatePivot;
+          activateTab("investigate");
+          await loadInvestigation();
           return;
         }
 
@@ -1211,6 +1361,27 @@ Content-Type: application/json
         await refreshState();
       }
     });
+
+    // Threat Investigation Center & CSV Export
+    $("inv-search-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await loadInvestigation();
+    });
+    $("inv-clear-btn").addEventListener("click", async () => {
+      $("inv-query").value = "";
+      $("inv-source").value = "ALL";
+      $("inv-level").value = "ALL";
+      $("inv-outcome").value = "ALL";
+      invPivot = "";
+      await loadInvestigation();
+    });
+    $("dash-export-events-btn").addEventListener("click", () => downloadCsv("/api/export/events.csv", ""));
+    $("alerts-export-csv-btn").addEventListener("click", () => {
+      const q = alertFilter && alertFilter !== "ALL" ? `level=${encodeURIComponent(alertFilter)}` : "";
+      downloadCsv("/api/export/alerts.csv", q);
+    });
+    $("inv-export-events-btn").addEventListener("click", () => downloadCsv("/api/export/events.csv", investigateQueryString(false)));
+    $("inv-export-alerts-btn").addEventListener("click", () => downloadCsv("/api/export/alerts.csv", investigateQueryString(false)));
   }
 
   // ---------- Auth Screen ----------
@@ -1306,6 +1477,7 @@ Content-Type: application/json
     adminInitialized = false;
     twilioFormInitialized = false;
     webhookFormInitialized = false;
+    invPivot = "";
     $("app-shell").classList.add("hidden");
     $("auth-screen").classList.remove("hidden");
     if (msg) showAuthError(msg);

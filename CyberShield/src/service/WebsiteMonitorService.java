@@ -1,11 +1,14 @@
 package service;
 
+import dsa.SlidingWindow;
+import model.LoginEvent;
 import model.LoginResult;
 import model.ThreatAlert;
 import simulation.AttackSimulator;
 import simulation.AttackSimulator.Scenario;
 
 import javax.net.ssl.HttpsURLConnection;
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.URL;
 import java.net.http.HttpClient;
@@ -37,6 +40,7 @@ import java.util.function.BiConsumer;
 public class WebsiteMonitorService {
 
     private static final int MAX_THREAT_FEED = 120;
+    public static final int INGEST_MAX_PER_MIN = 120;
     private static final DateTimeFormatter TIME_FMT =
             DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault());
 
@@ -146,6 +150,7 @@ public class WebsiteMonitorService {
     private final Path dataDir;
     private final AttackSimulator simulator = new AttackSimulator();
     private final Map<String, MonitoredSite> sites = new LinkedHashMap<>();
+    private final Map<String, SlidingWindow> ingestWindows = new LinkedHashMap<>();
     private final List<BiConsumer<ThreatAlert, String>> globalAlertListeners = new ArrayList<>();
     private final List<Runnable> changeListeners = new ArrayList<>();
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -271,6 +276,20 @@ public class WebsiteMonitorService {
         long stepMs = 500L;
         long start = now - (count * stepMs);
         return simulator.runInstant(scenario, site.siteAuth, start, stepMs);
+    }
+
+    /**
+     * Sliding-window rate limiter per siteId (reuses dsa.SlidingWindow).
+     * Returns true if the request is within maxPerMinute in the last 60 seconds.
+     */
+    public synchronized boolean allowIngest(String siteId, long now, int maxPerMinute) {
+        SlidingWindow w = ingestWindows.computeIfAbsent(siteId, k -> new SlidingWindow(60_000L));
+        int current = w.size(now);
+        if (current >= maxPerMinute) {
+            return false;
+        }
+        w.add(new LoginEvent("_ingest", siteId, LoginEvent.Outcome.SUCCESS, now));
+        return true;
     }
 
     /**
@@ -466,11 +485,24 @@ public class WebsiteMonitorService {
     }
 
     public static String normalizeAndValidateUrl(String raw) {
+        return normalizeAndValidateUrl(raw, Boolean.parseBoolean(System.getenv("CYBERSHIELD_ALLOW_LOCAL_TARGETS")));
+    }
+
+    public static String normalizeAndValidateUrl(String raw, boolean allowLocalTargets) {
         if (raw == null || raw.trim().isEmpty()) {
             throw new IllegalArgumentException("Website URL is required.");
         }
         String candidate = raw.trim();
-        if (!candidate.toLowerCase().startsWith("http://") && !candidate.toLowerCase().startsWith("https://")) {
+        String lower = candidate.toLowerCase();
+        if (!lower.contains("://")) {
+            int colon = candidate.indexOf(':');
+            int slash = candidate.indexOf('/');
+            if (colon > 0 && (slash < 0 || colon < slash)) {
+                String afterColon = candidate.substring(colon + 1);
+                if (!afterColon.matches("^\\d+(?:/.*)?$")) {
+                    throw new IllegalArgumentException("Only http:// and https:// URLs are supported.");
+                }
+            }
             candidate = "https://" + candidate;
         }
         URI uri;
@@ -483,17 +515,86 @@ public class WebsiteMonitorService {
         if (!"http".equals(scheme) && !"https".equals(scheme)) {
             throw new IllegalArgumentException("Only http:// and https:// URLs are supported.");
         }
-        if (uri.getHost() == null || uri.getHost().isBlank()) {
+        String host = uri.getHost();
+        if (host == null || host.isBlank()) {
             throw new IllegalArgumentException("Website URL must include a valid domain or host.");
+        }
+        if (!allowLocalTargets && isForbiddenHostLiteral(host)) {
+            throw new IllegalArgumentException("SSRF protection: private, loopback, or local addresses are not allowed.");
         }
         return uri.toString();
     }
 
-    /** Real HTTP security header, cookie flag, TLS certificate, and availability probe using JDK APIs. */
+    public static boolean isSafeUrl(String raw) {
+        try {
+            normalizeAndValidateUrl(raw, false);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    public static boolean isSafeResolvedAddress(InetAddress addr) {
+        if (addr.isAnyLocalAddress() || addr.isLoopbackAddress()
+                || addr.isLinkLocalAddress() || addr.isSiteLocalAddress()
+                || addr.isMulticastAddress()) {
+            return false;
+        }
+        byte[] b = addr.getAddress();
+        if (b.length == 4) {
+            int first = b[0] & 0xFF;
+            int second = b[1] & 0xFF;
+            if (first == 0 || first == 127 || first == 10) return false;
+            if (first == 172 && second >= 16 && second <= 31) return false;
+            if (first == 192 && second == 168) return false;
+            if (first == 169 && second == 254) return false;
+            // Carrier-grade NAT 100.64.0.0/10
+            if (first == 100 && second >= 64 && second <= 127) return false;
+        } else if (b.length == 16) {
+            // IPv6 Unique Local fc00::/7
+            if ((b[0] & 0xFE) == 0xFC) return false;
+        }
+        return true;
+    }
+
+    private static boolean isForbiddenHostLiteral(String host) {
+        String h = host.toLowerCase();
+        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+        if ("localhost".equals(h) || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) {
+            return true;
+        }
+        if (isIpLiteral(h)) {
+            try {
+                return !isSafeResolvedAddress(InetAddress.getByName(h));
+            } catch (Exception e) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isIpLiteral(String h) {
+        return h.contains(":") || h.matches("^\\d{1,3}(\\.\\d{1,3}){3}$");
+    }
+
+    public static void verifyPublicHostDns(String host) throws Exception {
+        if (Boolean.parseBoolean(System.getenv("CYBERSHIELD_ALLOW_LOCAL_TARGETS"))) return;
+        if (isForbiddenHostLiteral(host)) {
+            throw new SecurityException("SSRF protection: blocked private/local target host '" + host + "'.");
+        }
+        for (InetAddress addr : InetAddress.getAllByName(host)) {
+            if (!isSafeResolvedAddress(addr)) {
+                throw new SecurityException("SSRF protection: host '" + host + "' resolved to private/internal IP.");
+            }
+        }
+    }
+
+    /** Real HTTP security header, cookie flag, TLS certificate, and availability probe with SSRF protection. */
     private static final class HttpSiteProbe implements SiteProbe {
+        private static final int MAX_REDIRECTS = 3;
         private final HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
-                .followRedirects(HttpClient.Redirect.NORMAL)
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
 
         @Override
@@ -506,13 +607,32 @@ public class WebsiteMonitorService {
             int score = 100;
 
             try {
-                HttpRequest req = HttpRequest.newBuilder()
-                        .uri(URI.create(url))
-                        .timeout(Duration.ofSeconds(6))
-                        .header("User-Agent", "CyberShield-Monitor/1.0")
-                        .GET()
-                        .build();
-                HttpResponse<Void> resp = client.send(req, HttpResponse.BodyHandlers.discarding());
+                String currentUrl = url;
+                HttpResponse<Void> resp = null;
+                for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+                    URI targetUri = URI.create(currentUrl);
+                    verifyPublicHostDns(targetUri.getHost());
+                    https = "https".equalsIgnoreCase(targetUri.getScheme());
+
+                    HttpRequest req = HttpRequest.newBuilder()
+                            .uri(targetUri)
+                            .timeout(Duration.ofSeconds(6))
+                            .header("User-Agent", "CyberShield-Monitor/1.0")
+                            .GET()
+                            .build();
+                    resp = client.send(req, HttpResponse.BodyHandlers.discarding());
+                    int code = resp.statusCode();
+                    if (code >= 300 && code < 400 && resp.headers().firstValue("Location").isPresent()) {
+                        if (hop == MAX_REDIRECTS) {
+                            throw new SecurityException("Too many redirects (>" + MAX_REDIRECTS + ").");
+                        }
+                        URI nextUri = targetUri.resolve(resp.headers().firstValue("Location").get());
+                        currentUrl = normalizeAndValidateUrl(nextUri.toString());
+                        continue;
+                    }
+                    break;
+                }
+
                 long latency = System.currentTimeMillis() - start;
                 int status = resp.statusCode();
                 HttpHeaders headers = resp.headers();
@@ -523,7 +643,7 @@ public class WebsiteMonitorService {
                             "Insecure transport (HTTP without TLS)",
                             "Site uses plain http:// instead of https:// — credentials and sessions can be intercepted."));
                 } else {
-                    score = inspectTlsCertificate(url, now, time, findings, score);
+                    score = inspectTlsCertificate(currentUrl, now, time, findings, score);
                 }
 
                 if (status >= 500) {
@@ -597,7 +717,9 @@ public class WebsiteMonitorService {
             HttpsURLConnection conn = null;
             try {
                 URL u = URI.create(urlStr).toURL();
+                verifyPublicHostDns(u.getHost());
                 conn = (HttpsURLConnection) u.openConnection();
+                conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(4000);
                 conn.setReadTimeout(4000);
                 conn.setRequestMethod("HEAD");

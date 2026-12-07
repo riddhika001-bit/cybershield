@@ -35,6 +35,7 @@ import java.nio.file.Paths;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -158,6 +159,9 @@ public class WebMain {
         server.createContext("/api/sites/simulate", this::handleSiteSimulate);
         server.createContext("/api/sites/webhook-test", this::handleSiteWebhookTest);
         server.createContext("/api/sites/ingest", this::handleSiteIngest);
+        server.createContext("/api/investigate", this::handleInvestigate);
+        server.createContext("/api/export/events.csv", this::handleExportEventsCsv);
+        server.createContext("/api/export/alerts.csv", this::handleExportAlertsCsv);
         server.createContext("/", this::handleStatic);
 
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
@@ -505,7 +509,10 @@ public class WebMain {
             Boolean demoMode = JsonUtil.bool(body, "demoMode");
             if (autoLock != null) cfg.autoLock = autoLock;
             if (autoBlock != null) cfg.autoBlock = autoBlock;
-            if (demoMode != null) cfg.demoMode = demoMode;
+            if (demoMode != null) {
+                cfg.demoMode = demoMode;
+                if (demoMode) dashboardAuth.ensureDemoUsersSeeded();
+            }
             auth.saveConfig();
         }
         sendJson(ex, 200, "{\"ok\":true,\"demoMode\":" + auth.getConfig().demoMode + ",\"message\":\"Configuration updated.\"}");
@@ -787,21 +794,403 @@ public class WebMain {
         String ip = JsonUtil.str(body, "ip").trim();
         if (ip.isEmpty()) ip = extractClientIp(ex);
 
-        if (username.isEmpty()) {
-            sendJson(ex, 400, errorJson("username is required."));
+        if (!isValidIngestUsername(username)) {
+            sendJson(ex, 400, errorJson("username must be 1-128 printable characters."));
             return;
         }
         if (!BlocklistService.isValidIpv4(ip)) {
             sendJson(ex, 400, errorJson("Valid IPv4 address is required."));
             return;
         }
+        long now = System.currentTimeMillis();
+        try {
+            // Verify siteId + ingestKey before consuming rate-limit budget; enforce 120 req/min sliding window
+            siteMonitor.getSite(siteId, "", true);
+        } catch (IllegalArgumentException ignored) {
+            sendJson(ex, 403, errorJson("Invalid siteId or ingestKey."));
+            return;
+        }
+        if (!siteMonitor.allowIngest(siteId, now, WebsiteMonitorService.INGEST_MAX_PER_MIN)) {
+            sendJson(ex, 429, errorJson("Rate limit exceeded: max " + WebsiteMonitorService.INGEST_MAX_PER_MIN + " ingest events/minute per website."));
+            return;
+        }
         try {
             LoginResult res = siteMonitor.ingestExternalAttempt(
-                    siteId, ingestKey, username, password, success, ip, System.currentTimeMillis());
+                    siteId, ingestKey, username, password, success, ip, now);
             sendJson(ex, 200, loginResultJson(res));
         } catch (SecurityException e) {
             sendJson(ex, 403, errorJson(e.getMessage()));
         }
+    }
+
+    // =====================================================================
+    //  Threat Investigation Center & CSV Export
+    // =====================================================================
+
+    private record ScopedEvent(String sourceId, String sourceName, LoginEvent ev) {}
+    private record ScopedAlert(String sourceId, String sourceName, ThreatAlert alert) {}
+
+    private void handleInvestigate(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "GET")) return;
+        DashboardAuthService.Session session = requireSession(ex);
+        if (session == null) return;
+
+        Map<String, String> qParams = parseQuery(ex.getRequestURI().getRawQuery());
+        String q = qParams.getOrDefault("q", "").trim().toLowerCase();
+        String levelFilter = qParams.getOrDefault("level", "ALL").trim().toUpperCase();
+        String outcomeFilter = qParams.getOrDefault("outcome", "ALL").trim().toUpperCase();
+        String sourceFilter = qParams.getOrDefault("source", "ALL").trim();
+        String pivot = qParams.getOrDefault("pivot", "").trim();
+
+        boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
+        List<ScopedEvent> allEvents = collectScopedEvents(session, isAdmin);
+        List<ScopedAlert> allAlerts = collectScopedAlerts(session, isAdmin);
+
+        List<ScopedEvent> filteredEvents = new ArrayList<>();
+        for (int i = allEvents.size() - 1; i >= 0; i--) {
+            ScopedEvent se = allEvents.get(i);
+            if (!"ALL".equals(sourceFilter) && !se.sourceId().equals(sourceFilter)) continue;
+            if (!"ALL".equals(outcomeFilter) && !se.ev().getOutcome().name().equals(outcomeFilter)) continue;
+            if (!q.isEmpty() && !matchesEvent(se, q)) continue;
+            filteredEvents.add(se);
+            if (filteredEvents.size() >= 250) break;
+        }
+
+        List<ScopedAlert> filteredAlerts = new ArrayList<>();
+        for (int i = allAlerts.size() - 1; i >= 0; i--) {
+            ScopedAlert sa = allAlerts.get(i);
+            if (!"ALL".equals(sourceFilter) && !sa.sourceId().equals(sourceFilter)) continue;
+            if (!"ALL".equals(levelFilter) && !sa.alert().getLevel().name().equals(levelFilter)) continue;
+            if (!q.isEmpty() && !matchesAlert(sa, q)) continue;
+            filteredAlerts.add(sa);
+            if (filteredAlerts.size() >= 250) break;
+        }
+
+        // Aggregate actor summaries (IPs & usernames) for instant SOC pivot
+        Map<String, int[]> ipCounts = new java.util.LinkedHashMap<>();       // [attempts, failures, rejected]
+        Map<String, java.util.Set<String>> ipTargets = new java.util.HashMap<>();
+        Map<String, int[]> userCounts = new java.util.LinkedHashMap<>();
+        Map<String, java.util.Set<String>> userIps = new java.util.HashMap<>();
+        for (ScopedEvent se : allEvents) {
+            LoginEvent ev = se.ev();
+            int[] ic = ipCounts.computeIfAbsent(ev.getIp(), k -> new int[3]);
+            ic[0]++;
+            if (ev.isCredentialFailure()) ic[1]++;
+            if (ev.getOutcome() == LoginEvent.Outcome.ACCOUNT_LOCKED || ev.getOutcome() == LoginEvent.Outcome.IP_BLOCKED) ic[2]++;
+            ipTargets.computeIfAbsent(ev.getIp(), k -> new java.util.LinkedHashSet<>()).add(se.sourceName());
+
+            int[] uc = userCounts.computeIfAbsent(ev.getUsername(), k -> new int[3]);
+            uc[0]++;
+            if (ev.isCredentialFailure()) uc[1]++;
+            if (ev.getOutcome() == LoginEvent.Outcome.ACCOUNT_LOCKED || ev.getOutcome() == LoginEvent.Outcome.IP_BLOCKED) uc[2]++;
+            userIps.computeIfAbsent(ev.getUsername(), k -> new java.util.LinkedHashSet<>()).add(ev.getIp());
+        }
+
+        StringBuilder sb = new StringBuilder(4096);
+        sb.append('{');
+        sb.append("\"totalEvents\":").append(filteredEvents.size()).append(',');
+        sb.append("\"totalAlerts\":").append(filteredAlerts.size()).append(',');
+
+        sb.append("\"events\":[");
+        for (int i = 0; i < filteredEvents.size(); i++) {
+            if (i > 0) sb.append(',');
+            ScopedEvent se = filteredEvents.get(i);
+            sb.append('{')
+              .append("\"sourceId\":").append(JsonUtil.escape(se.sourceId())).append(',')
+              .append("\"sourceName\":").append(JsonUtil.escape(se.sourceName())).append(',')
+              .append("\"time\":").append(JsonUtil.escape(se.ev().timeText())).append(',')
+              .append("\"timestamp\":").append(se.ev().getTimestamp()).append(',')
+              .append("\"username\":").append(JsonUtil.escape(se.ev().getUsername())).append(',')
+              .append("\"ip\":").append(JsonUtil.escape(se.ev().getIp())).append(',')
+              .append("\"outcome\":").append(JsonUtil.escape(se.ev().getOutcome().name()))
+              .append('}');
+        }
+        sb.append("],");
+
+        sb.append("\"alerts\":[");
+        for (int i = 0; i < filteredAlerts.size(); i++) {
+            if (i > 0) sb.append(',');
+            ScopedAlert sa = filteredAlerts.get(i);
+            ThreatAlert a = sa.alert();
+            sb.append('{')
+              .append("\"sourceId\":").append(JsonUtil.escape(sa.sourceId())).append(',')
+              .append("\"sourceName\":").append(JsonUtil.escape(sa.sourceName())).append(',')
+              .append("\"timestamp\":").append(a.getTimestamp()).append(',')
+              .append("\"time\":").append(JsonUtil.escape(TIME_FMT.format(Instant.ofEpochMilli(a.getTimestamp())))).append(',')
+              .append("\"type\":").append(JsonUtil.escape(a.getType().name())).append(',')
+              .append("\"typeLabel\":").append(JsonUtil.escape(a.getType().getLabel())).append(',')
+              .append("\"level\":").append(JsonUtil.escape(a.getLevel().name())).append(',')
+              .append("\"subject\":").append(JsonUtil.escape(a.getSubject())).append(',')
+              .append("\"riskScore\":").append(a.getRiskScore()).append(',')
+              .append("\"explanation\":").append(JsonUtil.escape(a.getExplanation())).append(',')
+              .append("\"action\":").append(JsonUtil.escape(a.getAction()))
+              .append('}');
+        }
+        sb.append("],");
+
+        // Top suspect IPs sorted by failures
+        List<Map.Entry<String, int[]>> sortedIps = new ArrayList<>(ipCounts.entrySet());
+        sortedIps.sort((a, b) -> Integer.compare(b.getValue()[1], a.getValue()[1]));
+        sb.append("\"topIps\":[");
+        for (int i = 0; i < Math.min(15, sortedIps.size()); i++) {
+            if (i > 0) sb.append(',');
+            String ipKey = sortedIps.get(i).getKey();
+            int[] c = sortedIps.get(i).getValue();
+            sb.append('{')
+              .append("\"ip\":").append(JsonUtil.escape(ipKey)).append(',')
+              .append("\"attempts\":").append(c[0]).append(',')
+              .append("\"failures\":").append(c[1]).append(',')
+              .append("\"rejected\":").append(c[2]).append(',')
+              .append("\"blocked\":").append(isAdmin && auth.isBlocked(ipKey)).append(',')
+              .append("\"sources\":").append(ipTargets.getOrDefault(ipKey, java.util.Set.of()).size())
+              .append('}');
+        }
+        sb.append("],");
+
+        // Top targeted accounts sorted by failures
+        List<Map.Entry<String, int[]>> sortedUsers = new ArrayList<>(userCounts.entrySet());
+        sortedUsers.sort((a, b) -> Integer.compare(b.getValue()[1], a.getValue()[1]));
+        sb.append("\"topUsers\":[");
+        for (int i = 0; i < Math.min(15, sortedUsers.size()); i++) {
+            if (i > 0) sb.append(',');
+            String uKey = sortedUsers.get(i).getKey();
+            int[] c = sortedUsers.get(i).getValue();
+            sb.append('{')
+              .append("\"username\":").append(JsonUtil.escape(uKey)).append(',')
+              .append("\"attempts\":").append(c[0]).append(',')
+              .append("\"failures\":").append(c[1]).append(',')
+              .append("\"rejected\":").append(c[2]).append(',')
+              .append("\"distinctIps\":").append(userIps.getOrDefault(uKey, java.util.Set.of()).size())
+              .append('}');
+        }
+        sb.append("],");
+
+        // Pivot dossier if requested (ip:<addr> or user:<name>)
+        sb.append("\"dossier\":");
+        if (pivot.isEmpty()) {
+            sb.append("null");
+        } else {
+            sb.append(buildDossierJson(pivot, allEvents, allAlerts, isAdmin));
+        }
+
+        sb.append('}');
+        sendJson(ex, 200, sb.toString());
+    }
+
+    private String buildDossierJson(String pivot, List<ScopedEvent> allEvents,
+                                    List<ScopedAlert> allAlerts, boolean isAdmin) {
+        boolean isIp = pivot.startsWith("ip:");
+        boolean isUser = pivot.startsWith("user:");
+        String entity = (isIp || isUser) ? pivot.substring(pivot.indexOf(':') + 1).trim() : pivot;
+        if (!isIp && !isUser) isIp = BlocklistService.isValidIpv4(entity);
+
+        int attempts = 0, failures = 0, rejected = 0, successes = 0;
+        java.util.Set<String> sources = new java.util.LinkedHashSet<>();
+        java.util.Set<String> peers = new java.util.LinkedHashSet<>();
+        List<ScopedEvent> matchedEvents = new ArrayList<>();
+        for (int i = allEvents.size() - 1; i >= 0; i--) {
+            ScopedEvent se = allEvents.get(i);
+            LoginEvent ev = se.ev();
+            boolean hit = isIp ? ev.getIp().equals(entity) : ev.getUsername().equalsIgnoreCase(entity);
+            if (!hit) continue;
+            attempts++;
+            if (ev.isSuccess()) successes++;
+            if (ev.isCredentialFailure()) failures++;
+            if (ev.getOutcome() == LoginEvent.Outcome.ACCOUNT_LOCKED || ev.getOutcome() == LoginEvent.Outcome.IP_BLOCKED) rejected++;
+            sources.add(se.sourceName());
+            peers.add(isIp ? ev.getUsername() : ev.getIp());
+            if (matchedEvents.size() < 50) matchedEvents.add(se);
+        }
+
+        List<ScopedAlert> matchedAlerts = new ArrayList<>();
+        for (int i = allAlerts.size() - 1; i >= 0; i--) {
+            ScopedAlert sa = allAlerts.get(i);
+            if (sa.alert().getSubject().toLowerCase().contains(entity.toLowerCase())) {
+                matchedAlerts.add(sa);
+                if (matchedAlerts.size() >= 30) break;
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append('{')
+          .append("\"kind\":").append(JsonUtil.escape(isIp ? "IP" : "USER")).append(',')
+          .append("\"entity\":").append(JsonUtil.escape(entity)).append(',')
+          .append("\"attempts\":").append(attempts).append(',')
+          .append("\"successes\":").append(successes).append(',')
+          .append("\"failures\":").append(failures).append(',')
+          .append("\"rejected\":").append(rejected).append(',')
+          .append("\"blocked\":").append(isAdmin && isIp && auth.isBlocked(entity)).append(',')
+          .append("\"sources\":").append(JsonUtil.stringList(new ArrayList<>(sources))).append(',')
+          .append("\"peers\":").append(JsonUtil.stringList(new ArrayList<>(peers))).append(',')
+          .append("\"alerts\":[");
+        for (int i = 0; i < matchedAlerts.size(); i++) {
+            if (i > 0) sb.append(',');
+            ScopedAlert sa = matchedAlerts.get(i);
+            sb.append('{')
+              .append("\"sourceName\":").append(JsonUtil.escape(sa.sourceName())).append(',')
+              .append("\"time\":").append(JsonUtil.escape(TIME_FMT.format(Instant.ofEpochMilli(sa.alert().getTimestamp())))).append(',')
+              .append("\"level\":").append(JsonUtil.escape(sa.alert().getLevel().name())).append(',')
+              .append("\"typeLabel\":").append(JsonUtil.escape(sa.alert().getType().getLabel())).append(',')
+              .append("\"action\":").append(JsonUtil.escape(sa.alert().getAction())).append(',')
+              .append("\"explanation\":").append(JsonUtil.escape(sa.alert().getExplanation()))
+              .append('}');
+        }
+        sb.append("],\"events\":[");
+        for (int i = 0; i < matchedEvents.size(); i++) {
+            if (i > 0) sb.append(',');
+            ScopedEvent se = matchedEvents.get(i);
+            sb.append('{')
+              .append("\"sourceName\":").append(JsonUtil.escape(se.sourceName())).append(',')
+              .append("\"time\":").append(JsonUtil.escape(se.ev().timeText())).append(',')
+              .append("\"username\":").append(JsonUtil.escape(se.ev().getUsername())).append(',')
+              .append("\"ip\":").append(JsonUtil.escape(se.ev().getIp())).append(',')
+              .append("\"outcome\":").append(JsonUtil.escape(se.ev().getOutcome().name()))
+              .append('}');
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    private void handleExportEventsCsv(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "GET")) return;
+        DashboardAuthService.Session session = requireSession(ex);
+        if (session == null) return;
+
+        Map<String, String> qParams = parseQuery(ex.getRequestURI().getRawQuery());
+        String q = qParams.getOrDefault("q", "").trim().toLowerCase();
+        String outcomeFilter = qParams.getOrDefault("outcome", "ALL").trim().toUpperCase();
+        String sourceFilter = qParams.getOrDefault("source", "ALL").trim();
+
+        boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
+        List<ScopedEvent> all = collectScopedEvents(session, isAdmin);
+
+        StringBuilder csv = new StringBuilder("Timestamp,Time,Source,Username,IP,Outcome\r\n");
+        for (int i = all.size() - 1; i >= 0; i--) {
+            ScopedEvent se = all.get(i);
+            if (!"ALL".equals(sourceFilter) && !se.sourceId().equals(sourceFilter)) continue;
+            if (!"ALL".equals(outcomeFilter) && !se.ev().getOutcome().name().equals(outcomeFilter)) continue;
+            if (!q.isEmpty() && !matchesEvent(se, q)) continue;
+            LoginEvent ev = se.ev();
+            csv.append(ev.getTimestamp()).append(',')
+               .append(csvCell(ev.timeText())).append(',')
+               .append(csvCell(se.sourceName())).append(',')
+               .append(csvCell(ev.getUsername())).append(',')
+               .append(csvCell(ev.getIp())).append(',')
+               .append(csvCell(ev.getOutcome().name())).append("\r\n");
+        }
+        ex.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"cybershield-events.csv\"");
+        sendText(ex, 200, "text/csv; charset=utf-8", csv.toString());
+    }
+
+    private void handleExportAlertsCsv(HttpExchange ex) throws IOException {
+        if (!requireMethod(ex, "GET")) return;
+        DashboardAuthService.Session session = requireSession(ex);
+        if (session == null) return;
+
+        Map<String, String> qParams = parseQuery(ex.getRequestURI().getRawQuery());
+        String q = qParams.getOrDefault("q", "").trim().toLowerCase();
+        String levelFilter = qParams.getOrDefault("level", "ALL").trim().toUpperCase();
+        String sourceFilter = qParams.getOrDefault("source", "ALL").trim();
+
+        boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
+        List<ScopedAlert> all = collectScopedAlerts(session, isAdmin);
+
+        StringBuilder csv = new StringBuilder("Timestamp,Time,Source,Level,ThreatType,Subject,RiskScore,Action,Explanation\r\n");
+        for (int i = all.size() - 1; i >= 0; i--) {
+            ScopedAlert sa = all.get(i);
+            if (!"ALL".equals(sourceFilter) && !sa.sourceId().equals(sourceFilter)) continue;
+            if (!"ALL".equals(levelFilter) && !sa.alert().getLevel().name().equals(levelFilter)) continue;
+            if (!q.isEmpty() && !matchesAlert(sa, q)) continue;
+            ThreatAlert a = sa.alert();
+            csv.append(a.getTimestamp()).append(',')
+               .append(csvCell(TIME_FMT.format(Instant.ofEpochMilli(a.getTimestamp())))).append(',')
+               .append(csvCell(sa.sourceName())).append(',')
+               .append(csvCell(a.getLevel().name())).append(',')
+               .append(csvCell(a.getType().getLabel())).append(',')
+               .append(csvCell(a.getSubject())).append(',')
+               .append(a.getRiskScore()).append(',')
+               .append(csvCell(a.getAction())).append(',')
+               .append(csvCell(a.getExplanation())).append("\r\n");
+        }
+        ex.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"cybershield-alerts.csv\"");
+        sendText(ex, 200, "text/csv; charset=utf-8", csv.toString());
+    }
+
+    private List<ScopedEvent> collectScopedEvents(DashboardAuthService.Session session, boolean isAdmin) {
+        List<ScopedEvent> list = new ArrayList<>();
+        if (isAdmin) {
+            for (LoginEvent ev : auth.getEventLog()) {
+                list.add(new ScopedEvent("GLOBAL", "CyberShield Core", ev));
+            }
+        }
+        List<MonitoredSite> sites = isAdmin ? siteMonitor.allSites() : siteMonitor.sitesForUser(session.username());
+        for (MonitoredSite s : sites) {
+            for (LoginEvent ev : s.siteAuth.getEventLog()) {
+                list.add(new ScopedEvent(s.siteId, s.name, ev));
+            }
+        }
+        list.sort((a, b) -> Long.compare(a.ev().getTimestamp(), b.ev().getTimestamp()));
+        return list;
+    }
+
+    private List<ScopedAlert> collectScopedAlerts(DashboardAuthService.Session session, boolean isAdmin) {
+        List<ScopedAlert> list = new ArrayList<>();
+        if (isAdmin) {
+            for (ThreatAlert a : auth.getAlerts()) {
+                list.add(new ScopedAlert("GLOBAL", "CyberShield Core", a));
+            }
+        }
+        List<MonitoredSite> sites = isAdmin ? siteMonitor.allSites() : siteMonitor.sitesForUser(session.username());
+        for (MonitoredSite s : sites) {
+            for (ThreatAlert a : s.siteAuth.getAlerts()) {
+                list.add(new ScopedAlert(s.siteId, s.name, a));
+            }
+        }
+        list.sort((a, b) -> Long.compare(a.alert().getTimestamp(), b.alert().getTimestamp()));
+        return list;
+    }
+
+    private static boolean matchesEvent(ScopedEvent se, String q) {
+        LoginEvent ev = se.ev();
+        return ev.getUsername().toLowerCase().contains(q)
+                || ev.getIp().toLowerCase().contains(q)
+                || ev.getOutcome().name().toLowerCase().contains(q)
+                || se.sourceName().toLowerCase().contains(q);
+    }
+
+    private static boolean matchesAlert(ScopedAlert sa, String q) {
+        ThreatAlert a = sa.alert();
+        return a.getSubject().toLowerCase().contains(q)
+                || a.getType().getLabel().toLowerCase().contains(q)
+                || a.getExplanation().toLowerCase().contains(q)
+                || a.getAction().toLowerCase().contains(q)
+                || sa.sourceName().toLowerCase().contains(q);
+    }
+
+    private static Map<String, String> parseQuery(String rawQuery) {
+        Map<String, String> map = new java.util.LinkedHashMap<>();
+        if (rawQuery == null || rawQuery.isBlank()) return map;
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            String k = eq >= 0 ? pair.substring(0, eq) : pair;
+            String v = eq >= 0 ? pair.substring(eq + 1) : "";
+            map.put(java.net.URLDecoder.decode(k, StandardCharsets.UTF_8),
+                    java.net.URLDecoder.decode(v, StandardCharsets.UTF_8));
+        }
+        return map;
+    }
+
+    private static String csvCell(String val) {
+        if (val == null) return "\"\"";
+        return "\"" + val.replace("\"", "\"\"") + "\"";
+    }
+
+    private static boolean isValidIngestUsername(String username) {
+        if (username == null || username.isEmpty() || username.length() > 128) return false;
+        for (int i = 0; i < username.length(); i++) {
+            if (Character.isISOControl(username.charAt(i))) return false;
+        }
+        return true;
     }
 
     // =====================================================================
@@ -1244,11 +1633,17 @@ public class WebMain {
     }
 
     private static String extractClientIp(HttpExchange ex) {
-        String forwarded = ex.getRequestHeaders().getFirst("X-Forwarded-For");
-        String raw = (forwarded != null && !forwarded.isBlank())
-                ? forwarded.split(",")[0].trim()
-                : (ex.getRemoteAddress() != null && ex.getRemoteAddress().getAddress() != null
-                        ? ex.getRemoteAddress().getAddress().getHostAddress() : "127.0.0.1");
+        String raw = null;
+        if (Boolean.parseBoolean(System.getenv("CYBERSHIELD_TRUST_PROXY"))) {
+            String forwarded = ex.getRequestHeaders().getFirst("X-Forwarded-For");
+            if (forwarded != null && !forwarded.isBlank()) {
+                raw = forwarded.split(",")[0].trim();
+            }
+        }
+        if (raw == null || raw.isBlank()) {
+            raw = (ex.getRemoteAddress() != null && ex.getRemoteAddress().getAddress() != null)
+                    ? ex.getRemoteAddress().getAddress().getHostAddress() : "127.0.0.1";
+        }
         if ("0:0:0:0:0:0:0:1".equals(raw) || "::1".equals(raw)) return "127.0.0.1";
         return raw;
     }
@@ -1269,9 +1664,16 @@ public class WebMain {
         return false;
     }
 
+    private static final int MAX_JSON_BODY_BYTES = 16 * 1024;
+
     private static Map<String, Object> readJsonBody(HttpExchange ex) throws IOException {
         try (InputStream is = ex.getRequestBody()) {
-            String raw = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+            byte[] buf = is.readNBytes(MAX_JSON_BODY_BYTES + 1);
+            if (buf.length > MAX_JSON_BODY_BYTES) {
+                sendJson(ex, 413, errorJson("Request payload too large (max 16 KB)."));
+                return null;
+            }
+            String raw = new String(buf, StandardCharsets.UTF_8);
             if (raw.isBlank()) return Map.of();
             return JsonUtil.parseObject(raw);
         } catch (IllegalArgumentException e) {

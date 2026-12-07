@@ -707,3 +707,16 @@ input:focus, select:focus { border-color: var(--accent); }
   padding: 8px 10px;
   word-break: break-word;
 }
+
+.link-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link-btn:hover { color: #7dd3fc; }

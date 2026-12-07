@@ -99,6 +99,9 @@
       <button id="websites-tab-btn" class="tab" data-tab="websites" type="button">
         <span id="websites-tab-label">My Websites</span> <span id="sites-count-badge" class="tab-badge">0</span>
       </button>
+      <button id="investigate-tab-btn" class="tab" data-tab="investigate" type="button">
+        Investigation Center
+      </button>
       <button class="tab" data-tab="simulation" data-admin-only="true" data-demo-only="true" type="button">
         Attack Simulation <span id="sim-running-badge" class="tab-badge hidden">RUN</span>
       </button>
@@ -237,7 +240,10 @@
         <div class="card">
           <div class="card-header">
             <h2>Live Login Events (Newest First)</h2>
-            <span class="muted-small" id="events-count-label">0 events</span>
+            <div class="btn-group">
+              <span class="muted-small" id="events-count-label">0 events</span>
+              <button id="dash-export-events-btn" class="btn btn-sm btn-secondary" type="button">Export CSV</button>
+            </div>
           </div>
           <div class="table-wrap table-scroll">
             <table>
@@ -480,12 +486,15 @@
           <div class="card">
             <div class="card-header">
               <h2>Threat Alerts (Newest First)</h2>
-              <div class="filter-pills" id="alert-filters">
-                <button class="filter-btn active" data-level="ALL" type="button">All</button>
-                <button class="filter-btn" data-level="CRITICAL" type="button">Critical</button>
-                <button class="filter-btn" data-level="HIGH" type="button">High</button>
-                <button class="filter-btn" data-level="MEDIUM" type="button">Medium</button>
-                <button class="filter-btn" data-level="LOW" type="button">Low</button>
+              <div class="btn-group">
+                <div class="filter-pills" id="alert-filters">
+                  <button class="filter-btn active" data-level="ALL" type="button">All</button>
+                  <button class="filter-btn" data-level="CRITICAL" type="button">Critical</button>
+                  <button class="filter-btn" data-level="HIGH" type="button">High</button>
+                  <button class="filter-btn" data-level="MEDIUM" type="button">Medium</button>
+                  <button class="filter-btn" data-level="LOW" type="button">Low</button>
+                </div>
+                <button id="alerts-export-csv-btn" class="btn btn-sm btn-secondary" type="button">Export CSV</button>
               </div>
             </div>
             <div class="table-wrap table-scroll-tall">
@@ -512,6 +521,135 @@
             </div>
             <div id="alert-detail" class="detail-box empty-state">
               Select any threat alert to inspect why it fired, the sliding-window evidence, and the automatic defense taken.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB: THREAT INVESTIGATION CENTER ==================== -->
+      <section id="tab-investigate" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Threat Investigation Center (SOC)</h2>
+            <div class="btn-group">
+              <button id="inv-export-events-btn" class="btn btn-sm btn-secondary" type="button">Export Events CSV</button>
+              <button id="inv-export-alerts-btn" class="btn btn-sm btn-secondary" type="button">Export Alerts CSV</button>
+            </div>
+          </div>
+          <form id="inv-search-form" class="inline-form">
+            <input id="inv-query" type="text" placeholder="Search IP, username, website, threat type, or explanation..." style="flex:2;min-width:220px;">
+            <select id="inv-source">
+              <option value="ALL">All Sources</option>
+            </select>
+            <select id="inv-level">
+              <option value="ALL">All Severities</option>
+              <option value="CRITICAL">CRITICAL</option>
+              <option value="HIGH">HIGH</option>
+              <option value="MEDIUM">MEDIUM</option>
+              <option value="LOW">LOW</option>
+            </select>
+            <select id="inv-outcome">
+              <option value="ALL">All Outcomes</option>
+              <option value="WRONG_PASSWORD">WRONG_PASSWORD</option>
+              <option value="UNKNOWN_USER">UNKNOWN_USER</option>
+              <option value="ACCOUNT_LOCKED">ACCOUNT_LOCKED</option>
+              <option value="IP_BLOCKED">IP_BLOCKED</option>
+              <option value="SUCCESS">SUCCESS</option>
+            </select>
+            <button class="btn btn-primary" type="submit">Search</button>
+            <button id="inv-clear-btn" class="btn btn-ghost" type="button">Clear</button>
+          </form>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Top Suspect IPs</h2>
+              <span class="muted-small">Click Investigate to build dossier</span>
+            </div>
+            <div class="table-wrap table-scroll">
+              <table>
+                <thead>
+                  <tr><th>IP Address</th><th>Attempts</th><th>Failures</th><th>Sites</th><th>Action</th></tr>
+                </thead>
+                <tbody id="inv-top-ips-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Top Targeted Accounts</h2>
+              <span class="muted-small">Click Investigate to build dossier</span>
+            </div>
+            <div class="table-wrap table-scroll">
+              <table>
+                <thead>
+                  <tr><th>Username</th><th>Attempts</th><th>Failures</th><th>IPs</th><th>Action</th></tr>
+                </thead>
+                <tbody id="inv-top-users-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="inv-dossier-card" class="card hidden">
+          <div class="card-header">
+            <h2 id="inv-dossier-title">Actor Dossier</h2>
+            <div id="inv-dossier-actions" class="btn-group"></div>
+          </div>
+          <div id="inv-dossier-meta" class="muted-small" style="margin-bottom:12px;"></div>
+          <div class="kpi-grid" style="margin-bottom:12px;">
+            <div class="kpi-item"><span class="kpi-label">Attempts</span><strong id="dos-attempts" class="kpi-val">0</strong></div>
+            <div class="kpi-item"><span class="kpi-label">Failures</span><strong id="dos-failures" class="kpi-val text-warn">0</strong></div>
+            <div class="kpi-item"><span class="kpi-label">Rejected</span><strong id="dos-rejected" class="kpi-val text-danger">0</strong></div>
+          </div>
+          <div class="two-col">
+            <div>
+              <h3 style="margin:0 0 6px;font-size:12px;text-transform:uppercase;color:var(--accent);">Correlated Alerts</h3>
+              <div class="table-wrap table-scroll">
+                <table>
+                  <thead><tr><th>Time</th><th>Source</th><th>Level</th><th>Threat &amp; Action</th></tr></thead>
+                  <tbody id="dos-alerts-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <h3 style="margin:0 0 6px;font-size:12px;text-transform:uppercase;color:var(--accent);">Recent Activity</h3>
+              <div class="table-wrap table-scroll">
+                <table>
+                  <thead><tr><th>Time</th><th>Source</th><th>Actor</th><th>Outcome</th></tr></thead>
+                  <tbody id="dos-events-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Matching Threat Alerts</h2>
+              <span class="muted-small" id="inv-alerts-count">0 matched</span>
+            </div>
+            <div class="table-wrap table-scroll-tall">
+              <table>
+                <thead><tr><th>Time</th><th>Source</th><th>Level</th><th>Subject</th><th>Summary</th></tr></thead>
+                <tbody id="inv-alerts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Matching Login Events</h2>
+              <span class="muted-small" id="inv-events-count">0 matched</span>
+            </div>
+            <div class="table-wrap table-scroll-tall">
+              <table>
+                <thead><tr><th>Time</th><th>Source</th><th>Username</th><th>IP</th><th>Outcome</th></tr></thead>
+                <tbody id="inv-events-tbody"></tbody>
+              </table>
             </div>
           </div>
         </div>

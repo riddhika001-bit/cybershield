@@ -10,9 +10,8 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * Manages authentication, salted password hashes, role-based access control (ADMIN / USER),
+ * Manages authentication, PBKDF2WithHmacSHA256 password hashes, role-based access control (ADMIN / USER),
  * brute-force lockout, and HTTP session tokens for the CyberShield web dashboard.
- * When initialized with a data directory, user accounts persist across restarts.
  */
 public class DashboardAuthService {
 
@@ -32,23 +31,43 @@ public class DashboardAuthService {
     private static final class AccountRecord {
         final String username;
         final Role role;
-        byte[] salt;
-        byte[] hash;
+        String encodedHash;
+        byte[] legacySalt;
+        byte[] legacyHash;
         int failedAttempts = 0;
         long lockedUntil = 0;
 
         AccountRecord(String username, Role role, String password) {
             this.username = username;
             this.role = role;
-            this.salt = PasswordUtil.newSalt();
-            this.hash = PasswordUtil.hash(password, this.salt);
+            this.encodedHash = PasswordUtil.hashPassword(password);
         }
 
-        AccountRecord(String username, Role role, byte[] salt, byte[] hash) {
+        AccountRecord(String username, Role role, String encodedHash, boolean encoded) {
             this.username = username;
             this.role = role;
-            this.salt = salt;
-            this.hash = hash;
+            this.encodedHash = encodedHash;
+        }
+
+        AccountRecord(String username, Role role, byte[] legacySalt, byte[] legacyHash) {
+            this.username = username;
+            this.role = role;
+            this.legacySalt = legacySalt;
+            this.legacyHash = legacyHash;
+        }
+
+        boolean verifyAndUpgrade(String attempt) {
+            if (encodedHash != null) {
+                return PasswordUtil.verifyPassword(attempt, encodedHash);
+            }
+            if (legacySalt != null && legacyHash != null && PasswordUtil.verifyLegacySha256(attempt, legacySalt, legacyHash)) {
+                // Transparently upgrade legacy SHA-256 record to PBKDF2
+                this.encodedHash = PasswordUtil.hashPassword(attempt);
+                this.legacySalt = null;
+                this.legacyHash = null;
+                return true;
+            }
+            return false;
         }
     }
 
@@ -70,17 +89,39 @@ public class DashboardAuthService {
             if (customAdmin != null && !customAdmin.isBlank() && customPass != null && !customPass.isBlank()) {
                 seed(customAdmin.trim().toLowerCase(), Role.ADMIN, customPass);
             }
+            // In Real Mode, always bootstrap primary admin accounts; extra demo users are added only if Demo Mode is enabled.
             seed("admin", Role.ADMIN, AuthService.DEMO_USERS.get("admin"));
             seed("riddhika", Role.ADMIN, AuthService.DEMO_USERS.get("riddhika"));
-            seed("vivek", Role.USER, AuthService.DEMO_USERS.get("vivek"));
-            seed("guest", Role.USER, AuthService.DEMO_USERS.get("guest"));
-            seed("john", Role.USER, AuthService.DEMO_USERS.get("john"));
+            if (Boolean.parseBoolean(System.getenv("CYBERSHIELD_DEMO_MODE"))) {
+                seedDemoUsers();
+            }
             saveToDisk();
         }
     }
 
+    /** Seeds optional demo USER accounts when Demo Mode is enabled for presentations. */
+    public synchronized void ensureDemoUsersSeeded() {
+        boolean changed = false;
+        changed |= seedIfMissing("vivek", Role.USER, AuthService.DEMO_USERS.get("vivek"));
+        changed |= seedIfMissing("guest", Role.USER, AuthService.DEMO_USERS.get("guest"));
+        changed |= seedIfMissing("john", Role.USER, AuthService.DEMO_USERS.get("john"));
+        if (changed) saveToDisk();
+    }
+
+    private void seedDemoUsers() {
+        seed("vivek", Role.USER, AuthService.DEMO_USERS.get("vivek"));
+        seed("guest", Role.USER, AuthService.DEMO_USERS.get("guest"));
+        seed("john", Role.USER, AuthService.DEMO_USERS.get("john"));
+    }
+
     private void seed(String username, Role role, String password) {
         accounts.putIfAbsent(username, new AccountRecord(username, role, password));
+    }
+
+    private boolean seedIfMissing(String username, Role role, String password) {
+        if (accounts.containsKey(username)) return false;
+        accounts.put(username, new AccountRecord(username, role, password));
+        return true;
     }
 
     public synchronized RegisterOutcome register(String rawUsername, String password) {
@@ -108,14 +149,15 @@ public class DashboardAuthService {
         if (rec == null) {
             return new PasswordChangeOutcome(false, "Account not found.");
         }
-        if (!PasswordUtil.verify(currentPassword, rec.salt, rec.hash)) {
+        if (!rec.verifyAndUpgrade(currentPassword)) {
             return new PasswordChangeOutcome(false, "Current password is incorrect.");
         }
         if (newPassword == null || newPassword.length() < 6) {
             return new PasswordChangeOutcome(false, "New password must be at least 6 characters long.");
         }
-        rec.salt = PasswordUtil.newSalt();
-        rec.hash = PasswordUtil.hash(newPassword, rec.salt);
+        rec.encodedHash = PasswordUtil.hashPassword(newPassword);
+        rec.legacySalt = null;
+        rec.legacyHash = null;
         saveToDisk();
         return new PasswordChangeOutcome(true, "Password updated successfully.");
     }
@@ -137,7 +179,8 @@ public class DashboardAuthService {
                     "Too many failed dashboard logins. Try again in " + secsLeft + "s.", null);
         }
 
-        if (!PasswordUtil.verify(password, rec.salt, rec.hash)) {
+        boolean wasLegacy = rec.encodedHash == null;
+        if (!rec.verifyAndUpgrade(password)) {
             rec.failedAttempts++;
             if (rec.failedAttempts >= MAX_FAILED_ATTEMPTS) {
                 rec.lockedUntil = now + LOCK_DURATION_MS;
@@ -148,6 +191,7 @@ public class DashboardAuthService {
             return new LoginOutcome(false, "Invalid username or password.", null);
         }
 
+        if (wasLegacy) saveToDisk();
         rec.failedAttempts = 0;
         rec.lockedUntil = 0;
         purgeExpiredSessions(now);
@@ -188,14 +232,20 @@ public class DashboardAuthService {
         if (usersFile == null) return;
         for (String line : DataStore.readLines(usersFile)) {
             if (line.isBlank()) continue;
-            String[] parts = line.split("\\|", 4);
-            if (parts.length < 4) continue;
+            String[] parts = line.split("\\|");
             try {
-                String username = DataStore.dec(parts[0]);
-                Role role = Role.valueOf(parts[1]);
-                byte[] salt = Base64.getUrlDecoder().decode(parts[2]);
-                byte[] hash = Base64.getUrlDecoder().decode(parts[3]);
-                accounts.put(username, new AccountRecord(username, role, salt, hash));
+                if (parts.length == 3) {
+                    String username = DataStore.dec(parts[0]);
+                    Role role = Role.valueOf(parts[1]);
+                    String encoded = DataStore.dec(parts[2]);
+                    accounts.put(username, new AccountRecord(username, role, encoded, true));
+                } else if (parts.length == 4) {
+                    String username = DataStore.dec(parts[0]);
+                    Role role = Role.valueOf(parts[1]);
+                    byte[] salt = Base64.getUrlDecoder().decode(parts[2]);
+                    byte[] hash = Base64.getUrlDecoder().decode(parts[3]);
+                    accounts.put(username, new AccountRecord(username, role, salt, hash));
+                }
             } catch (Exception ignored) {
                 // skip malformed record
             }
@@ -206,10 +256,14 @@ public class DashboardAuthService {
         if (usersFile == null) return;
         List<String> lines = new ArrayList<>(accounts.size());
         for (AccountRecord r : accounts.values()) {
-            lines.add(DataStore.enc(r.username)
-                    + "|" + r.role.name()
-                    + "|" + Base64.getUrlEncoder().withoutPadding().encodeToString(r.salt)
-                    + "|" + Base64.getUrlEncoder().withoutPadding().encodeToString(r.hash));
+            if (r.encodedHash != null) {
+                lines.add(DataStore.enc(r.username) + "|" + r.role.name() + "|" + DataStore.enc(r.encodedHash));
+            } else if (r.legacySalt != null && r.legacyHash != null) {
+                lines.add(DataStore.enc(r.username)
+                        + "|" + r.role.name()
+                        + "|" + Base64.getUrlEncoder().withoutPadding().encodeToString(r.legacySalt)
+                        + "|" + Base64.getUrlEncoder().withoutPadding().encodeToString(r.legacyHash));
+            }
         }
         DataStore.writeLines(usersFile, lines);
     }

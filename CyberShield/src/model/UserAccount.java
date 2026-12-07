@@ -2,25 +2,23 @@ package model;
 
 import service.PasswordUtil;
 
-/** A registered user with salted SHA-256 password storage and time-based lock state. */
+/** A registered user with PBKDF2WithHmacSHA256 password storage and time-based lock state. */
 public class UserAccount {
     private final String username;
-    private final byte[] salt;
-    private final byte[] passwordHash;
+    private final String encodedHash;
     private long lockedUntil = 0;
     private int lockCount = 0;
 
     public UserAccount(String username, String password) {
         this.username = username;
-        this.salt = PasswordUtil.newSalt();
-        this.passwordHash = PasswordUtil.hash(password, this.salt);
+        this.encodedHash = PasswordUtil.hashPassword(password);
     }
 
     public String getUsername() { return username; }
     public int getLockCount() { return lockCount; }
 
     public boolean checkPassword(String attempt) {
-        return PasswordUtil.verify(attempt, salt, passwordHash);
+        return PasswordUtil.verifyPassword(attempt, encodedHash);
     }
 
     public boolean isLocked(long now) { return now < lockedUntil; }
