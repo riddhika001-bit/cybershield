@@ -1897,7 +1897,6 @@ Content-Type: application/json
   ];
 
   function startAuthMatrix() {
-    if (PORTAL_MODE === "USER") return;
     const canvas = $("auth-matrix-canvas");
     if (!canvas || authMatrixRaf !== null) return;
     const ctx = canvas.getContext("2d");
