@@ -104,16 +104,16 @@
   }
 
   function riskColor(risk) {
-    if (risk >= 80) return "#fb7185";
-    if (risk >= 50) return "#ef4444";
-    if (risk >= 25) return "#f59e0b";
-    return "#22c55e";
+    if (risk >= 80) return "#ff4d6d";
+    if (risk >= 50) return "#ff3b5c";
+    if (risk >= 25) return "#fbbf24";
+    return "#00ff66";
   }
 
   function scoreColor(score) {
-    if (score >= 80) return "#22c55e";
-    if (score >= 50) return "#f59e0b";
-    return "#ef4444";
+    if (score >= 80) return "#00ff66";
+    if (score >= 50) return "#fbbf24";
+    return "#ff3b5c";
   }
 
   // ---------- Tabs ----------
@@ -1384,12 +1384,81 @@ Content-Type: application/json
     $("inv-export-alerts-btn").addEventListener("click", () => downloadCsv("/api/export/alerts.csv", investigateQueryString(false)));
   }
 
+  // ---------- Auth Screen Matrix Rain ----------
+  let authMatrixRaf = null;
+  let authStripTimer = null;
+  const authStripMessages = [
+    "[DSA] SlidingWindow(60s) armed • PBKDF2 210k active",
+    "[GUARD] 5-attempt brute-force lockout protection enabled",
+    "[SSRF] DNS & private-range filter guarding all scan targets",
+    "[VERIFY] Constant-time MessageDigest.isEqual check online"
+  ];
+
+  function startAuthMatrix() {
+    const canvas = $("auth-matrix-canvas");
+    if (!canvas || authMatrixRaf !== null) return;
+    const ctx = canvas.getContext("2d");
+    const glyphs = "01アイウエオカキクケコサシスセソタチツ0123456789ABCDEF#$%<>[]O(1)SHA256";
+    const fontSize = 15;
+    let drops = [];
+
+    function sizeCanvas() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+      const cols = Math.ceil(canvas.width / fontSize);
+      drops = Array.from({ length: cols }, () => Math.random() * -35);
+    }
+    sizeCanvas();
+    window.addEventListener("resize", sizeCanvas);
+    canvas._resizeHandler = sizeCanvas;
+
+    function tick() {
+      ctx.fillStyle = "rgba(2, 6, 4, 0.085)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.font = `bold ${fontSize}px Consolas, monospace`;
+      for (let i = 0; i < drops.length; i++) {
+        const ch = glyphs.charAt(Math.floor(Math.random() * glyphs.length));
+        ctx.fillStyle = Math.random() > 0.9 ? "#b8ffd6" : "#00ff66";
+        ctx.fillText(ch, i * fontSize, drops[i] * fontSize);
+        if (drops[i] * fontSize > canvas.height && Math.random() > 0.972) drops[i] = 0;
+        else drops[i] += 0.65;
+      }
+      authMatrixRaf = requestAnimationFrame(tick);
+    }
+    authMatrixRaf = requestAnimationFrame(tick);
+
+    const strip = $("auth-live-strip");
+    if (strip && !authStripTimer) {
+      let idx = 0;
+      authStripTimer = setInterval(() => {
+        idx = (idx + 1) % authStripMessages.length;
+        strip.textContent = authStripMessages[idx];
+      }, 2600);
+    }
+  }
+
+  function stopAuthMatrix() {
+    if (authMatrixRaf !== null) {
+      cancelAnimationFrame(authMatrixRaf);
+      authMatrixRaf = null;
+    }
+    if (authStripTimer) {
+      clearInterval(authStripTimer);
+      authStripTimer = null;
+    }
+    const canvas = $("auth-matrix-canvas");
+    if (canvas && canvas._resizeHandler) {
+      window.removeEventListener("resize", canvas._resizeHandler);
+      delete canvas._resizeHandler;
+    }
+  }
+
   // ---------- Auth Screen ----------
   function setAuthMode(mode) {
     authMode = mode;
     $("auth-tab-login").classList.toggle("active", mode === "login");
     $("auth-tab-register").classList.toggle("active", mode === "register");
-    $("auth-submit-btn").textContent = mode === "login" ? "Sign In" : "Create Account";
+    $("auth-submit-btn").textContent = mode === "login" ? "AUTHENTICATE \u2192" : "REGISTER OPERATOR \u2192";
     $("auth-password").autocomplete = mode === "login" ? "current-password" : "new-password";
     $("auth-error").classList.add("hidden");
   }
@@ -1478,12 +1547,16 @@ Content-Type: application/json
     twilioFormInitialized = false;
     webhookFormInitialized = false;
     invPivot = "";
+    document.body.classList.remove("dashboard-active");
     $("app-shell").classList.add("hidden");
     $("auth-screen").classList.remove("hidden");
+    startAuthMatrix();
     if (msg) showAuthError(msg);
   }
 
   async function enterDashboard(user) {
+    document.body.classList.add("dashboard-active");
+    startAuthMatrix();
     applyRoleUi(user);
     $("auth-screen").classList.add("hidden");
     $("app-shell").classList.remove("hidden");
@@ -1562,6 +1635,7 @@ Content-Type: application/json
     initTabs();
     initActions();
     initAuthUi();
+    startAuthMatrix();
     try {
       const me = await fetch("/api/auth/me", { cache: "no-store" }).then(r => r.json());
       demoModeEnabled = Boolean(me && me.demoMode);

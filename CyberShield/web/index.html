@@ -7,51 +7,69 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+  <canvas id="auth-matrix-canvas" class="auth-matrix-canvas" aria-hidden="true"></canvas>
+  <div class="auth-scanlines" aria-hidden="true"></div>
+  <div class="auth-vignette" aria-hidden="true"></div>
+
   <div id="auth-screen" class="auth-screen">
+
     <div class="auth-card">
-      <div class="auth-brand">
-        <div class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M12 2L4 5v6c0 5.25 3.4 10.15 8 11.5 4.6-1.35 8-6.25 8-11.5V5l-8-3z"/>
-            <path d="M9 12l2 2 4-4"/>
-          </svg>
-        </div>
-        <div>
-          <h1>CyberShield <span class="tag">SOC AUTH</span></h1>
-          <p class="subtitle">Sign in to access the live threat dashboard</p>
-        </div>
+      <div class="auth-term-bar">
+        <div class="auth-term-dots"><span></span><span></span><span></span></div>
+        <span class="auth-term-title">root@cybershield:~/soc-auth --pbkdf2</span>
+        <span class="auth-term-badge">TLS // SECURE</span>
       </div>
 
-      <div class="auth-mode-tabs">
-        <button id="auth-tab-login" class="auth-mode-btn active" type="button">Sign In</button>
-        <button id="auth-tab-register" class="auth-mode-btn" type="button">Create Account</button>
-      </div>
-
-      <form id="auth-form" class="stack-form">
-        <div class="field">
-          <label for="auth-username">Username</label>
-          <input id="auth-username" type="text" placeholder="Enter username" required autocomplete="username">
+      <div class="auth-card-inner">
+        <div class="auth-brand">
+          <div class="brand-icon auth-brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 2L4 5v6c0 5.25 3.4 10.15 8 11.5 4.6-1.35 8-6.25 8-11.5V5l-8-3z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+          </div>
+          <div>
+            <h1>CYBER<span class="auth-neon">SHIELD</span> <span class="tag auth-tag">SOC GATE</span></h1>
+            <p class="subtitle auth-subtitle"><span class="auth-blink">&gt;_</span> Authenticate to enter live command console</p>
+          </div>
         </div>
-        <div class="field">
-          <label for="auth-password">Password</label>
-          <input id="auth-password" type="password" placeholder="Enter password" required autocomplete="current-password">
-        </div>
-        <div id="auth-error" class="auth-error hidden"></div>
-        <button id="auth-submit-btn" class="btn btn-primary" type="submit">Sign In</button>
-      </form>
-      <div style="margin-top:12px;text-align:center;">
-        <a href="/" style="color:var(--accent);font-size:12.5px;text-decoration:none;">&larr; Back to Matrix Landing Page</a>
-      </div>
 
-      <div id="auth-demo-box" class="auth-demo-box hidden">
-        <div class="muted-small" style="margin-bottom:6px;">Demo Mode is ON — quick sign-in helpers:</div>
-        <div class="btn-group">
-          <button class="btn btn-sm btn-secondary" type="button" data-demo-auth="admin" data-demo-pass="admin123">
-            Fill Admin (admin)
-          </button>
-          <button class="btn btn-sm btn-secondary" type="button" data-demo-auth="guest" data-demo-pass="guest123">
-            Fill User (guest)
-          </button>
+        <div id="auth-live-strip" class="auth-live-strip">
+          [DSA] SlidingWindow(60s) armed &bull; PBKDF2 210k active
+        </div>
+
+        <div class="auth-mode-tabs">
+          <button id="auth-tab-login" class="auth-mode-btn active" type="button">SIGN IN</button>
+          <button id="auth-tab-register" class="auth-mode-btn" type="button">REGISTER</button>
+        </div>
+
+        <form id="auth-form" class="stack-form">
+          <div class="field">
+            <label for="auth-username">OPERATOR_ID / USERNAME</label>
+            <input id="auth-username" type="text" placeholder="Enter username" required autocomplete="username">
+          </div>
+          <div class="field">
+            <label for="auth-password">ACCESS_KEY / PASSWORD</label>
+            <input id="auth-password" type="password" placeholder="Enter password" required autocomplete="current-password">
+          </div>
+          <div id="auth-error" class="auth-error hidden"></div>
+          <button id="auth-submit-btn" class="btn btn-primary auth-cyber-btn" type="submit">AUTHENTICATE &rarr;</button>
+        </form>
+
+        <div class="auth-back-row">
+          <a href="/" class="auth-back-link">&larr; RETURN TO MATRIX LANDING</a>
+        </div>
+
+        <div id="auth-demo-box" class="auth-demo-box hidden">
+          <div class="muted-small" style="margin-bottom:6px;color:#6ea884;">DEMO MODE ACTIVE — QUICK OPERATOR FILL:</div>
+          <div class="btn-group">
+            <button class="btn btn-sm btn-secondary auth-demo-btn" type="button" data-demo-auth="admin" data-demo-pass="admin123">
+              Fill Admin (admin)
+            </button>
+            <button class="btn btn-sm btn-secondary auth-demo-btn" type="button" data-demo-auth="guest" data-demo-pass="guest123">
+              Fill User (guest)
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -67,8 +85,8 @@
           </svg>
         </div>
         <div>
-          <h1>CyberShield <span class="tag">SOC ENGINE</span></h1>
-          <p class="subtitle">HashMap + Sliding Window Threat Detection (No AI)</p>
+          <h1>CYBER<span class="auth-neon">SHIELD</span> <span class="tag">SOC ENGINE</span></h1>
+          <p class="subtitle">&gt;_ HashMap + Sliding Window Threat Detection (O(1) Real-Time)</p>
         </div>
       </div>
 
