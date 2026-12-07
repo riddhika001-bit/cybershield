@@ -3,6 +3,8 @@
 
   const POLL_MS = 1000;
   const CIRCUMFERENCE = 2 * Math.PI * 50; // r=50
+  const PORTAL_MODE = ((document.body && document.body.dataset && document.body.dataset.portal) || "USER").toUpperCase();
+  const onEl = (id, ev, fn) => { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); };
 
   let latestState = null;
   let scenarios = [];
@@ -18,6 +20,7 @@
   let demoModeEnabled = false;
   let webhookFormInitialized = false;
   let invPivot = "";
+  let latestInvData = null;
 
   // App-level attack simulation state so switching tabs keeps running smoothly
   const sim = {
@@ -114,6 +117,398 @@
     if (score >= 80) return "#00ff66";
     if (score >= 50) return "#fbbf24";
     return "#ff3b5c";
+  }
+
+  // ---------- Matrix Live Data Charts ----------
+  function prepChartCanvas(id) {
+    const canvas = $(id);
+    if (!canvas) return null;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (w <= 0 || h <= 0) return null;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return { ctx, w, h };
+  }
+
+  function drawGrid(ctx, padL, padT, plotW, plotH) {
+    ctx.strokeStyle = "rgba(0, 255, 102, 0.11)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const y = padT + (plotH * i) / 4;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+    }
+  }
+
+  function drawEmptyChart(ctx, w, h, msg) {
+    drawGrid(ctx, 18, 18, w - 36, h - 36);
+    ctx.fillStyle = "#6ea884";
+    ctx.font = "12px Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(msg || "[ NO DATA YET ]", w / 2, h / 2);
+  }
+
+  function shortLabel(str, maxLen) {
+    const s = String(str || "");
+    return s.length > maxLen ? s.slice(0, maxLen - 1) + "…" : s;
+  }
+
+  function drawDonutChart(id, segments, centerNum, centerLbl) {
+    const p = prepChartCanvas(id);
+    if (!p) return;
+    const { ctx, w, h } = p;
+    const total = segments.reduce((acc, s) => acc + s.value, 0);
+    if (total <= 0) {
+      drawEmptyChart(ctx, w, h, "[ AWAITING AUTH EVENTS ]");
+      return;
+    }
+
+    const r = Math.min(w * 0.25, h * 0.36);
+    const cx = Math.max(r + 22, w * 0.3);
+    const cy = h / 2;
+    let angle = -Math.PI / 2;
+
+    segments.forEach(seg => {
+      if (seg.value <= 0) return;
+      const slice = (seg.value / total) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, angle, angle + slice);
+      ctx.strokeStyle = seg.color;
+      ctx.lineWidth = 16;
+      ctx.stroke();
+      angle += slice;
+    });
+
+    ctx.fillStyle = "#d7fbe5";
+    ctx.font = "bold 20px Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(centerNum), cx, cy - 6);
+    ctx.fillStyle = "#6ea884";
+    ctx.font = "10px Consolas, monospace";
+    ctx.fillText(centerLbl || "TOTAL", cx, cy + 12);
+
+    const lx = cx + r + 26;
+    let ly = Math.max(24, cy - (segments.length * 26) / 2);
+    ctx.textAlign = "left";
+    segments.forEach(seg => {
+      const pct = Math.round((seg.value / total) * 100);
+      ctx.fillStyle = seg.color;
+      ctx.fillRect(lx, ly - 5, 10, 10);
+      ctx.fillStyle = "#d7fbe5";
+      ctx.font = "11.5px Consolas, monospace";
+      ctx.fillText(`${seg.label}: ${seg.value} (${pct}%)`, lx + 16, ly);
+      ly += 26;
+    });
+  }
+
+  function drawBarChart(id, labels, seriesList, options = {}) {
+    const p = prepChartCanvas(id);
+    if (!p) return;
+    const { ctx, w, h } = p;
+    if (!labels.length) {
+      drawEmptyChart(ctx, w, h, options.emptyMsg || "[ NO DATA YET ]");
+      return;
+    }
+
+    const hasLegend = seriesList.length > 1;
+    const padL = 34, padR = 14, padT = hasLegend ? 26 : 16, padB = 30;
+    const plotW = Math.max(40, w - padL - padR);
+    const plotH = Math.max(40, h - padT - padB);
+    drawGrid(ctx, padL, padT, plotW, plotH);
+
+    let maxVal = options.maxVal || 0;
+    if (!maxVal) {
+      seriesList.forEach(s => s.data.forEach(v => { if (v > maxVal) maxVal = v; }));
+      maxVal = Math.max(4, maxVal);
+    }
+
+    if (hasLegend) {
+      let lx = padL;
+      ctx.font = "10.5px Consolas, monospace";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      seriesList.forEach(s => {
+        ctx.fillStyle = s.color;
+        ctx.fillRect(lx, 10, 9, 9);
+        ctx.fillStyle = "#d7fbe5";
+        ctx.fillText(s.label, lx + 13, 14);
+        lx += 18 + ctx.measureText(s.label).width + 14;
+      });
+    }
+
+    ctx.fillStyle = "#6ea884";
+    ctx.font = "10px Consolas, monospace";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(maxVal), padL - 5, padT);
+    ctx.fillText("0", padL - 5, padT + plotH);
+
+    const groupW = plotW / labels.length;
+    const innerW = groupW * 0.72;
+    const barW = Math.max(6, Math.min(34, innerW / seriesList.length - 2));
+
+    labels.forEach((lbl, gi) => {
+      const gx = padL + gi * groupW + (groupW - (barW * seriesList.length + (seriesList.length - 1) * 3)) / 2;
+      seriesList.forEach((ser, si) => {
+        const val = ser.data[gi] || 0;
+        const bh = Math.max(val > 0 ? 3 : 0, (val / maxVal) * plotH);
+        const bx = gx + si * (barW + 3);
+        const by = padT + plotH - bh;
+        ctx.fillStyle = typeof ser.colorFn === "function" ? ser.colorFn(val, gi) : ser.color;
+        ctx.fillRect(bx, by, barW, bh);
+        if (val > 0) {
+          ctx.fillStyle = "#d7fbe5";
+          ctx.font = "10px Consolas, monospace";
+          ctx.textAlign = "center";
+          ctx.fillText(String(val), bx + barW / 2, Math.max(padT + 8, by - 7));
+        }
+      });
+
+      ctx.fillStyle = "#8bffb3";
+      ctx.font = "10.5px Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(shortLabel(lbl, Math.max(6, Math.floor(groupW / 7))), padL + gi * groupW + groupW / 2, padT + plotH + 14);
+    });
+  }
+
+  function drawHorizontalBars(id, items, maxVal, emptyMsg) {
+    const p = prepChartCanvas(id);
+    if (!p) return;
+    const { ctx, w, h } = p;
+    if (!items.length) {
+      drawEmptyChart(ctx, w, h, emptyMsg || "[ NO RISK VECTORS ]");
+      return;
+    }
+
+    const padL = 110, padR = 38, padT = 16, padB = 18;
+    const plotW = Math.max(40, w - padL - padR);
+    const plotH = Math.max(40, h - padT - padB);
+    const rows = items.slice(0, 6);
+    const rowH = plotH / rows.length;
+
+    // Risk thresholds at 25 / 50 / 80
+    [25, 50, 80].forEach(th => {
+      const tx = padL + (th / maxVal) * plotW;
+      ctx.strokeStyle = "rgba(0, 255, 102, 0.16)";
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(tx, padT); ctx.lineTo(tx, padT + plotH); ctx.stroke();
+      ctx.setLineDash([]);
+    });
+
+    rows.forEach((item, idx) => {
+      const cy = padT + idx * rowH + rowH / 2;
+      const barH = Math.min(16, rowH * 0.54);
+      const fillW = Math.max(item.value > 0 ? 4 : 0, (Math.min(maxVal, item.value) / maxVal) * plotW);
+
+      ctx.fillStyle = "#d7fbe5";
+      ctx.font = "11px Consolas, monospace";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(shortLabel(item.label, 14), padL - 8, cy);
+
+      ctx.fillStyle = "rgba(0, 255, 102, 0.1)";
+      ctx.fillRect(padL, cy - barH / 2, plotW, barH);
+      ctx.fillStyle = item.color || riskColor(item.value);
+      ctx.fillRect(padL, cy - barH / 2, fillW, barH);
+
+      ctx.fillStyle = "#8bffb3";
+      ctx.textAlign = "left";
+      ctx.fillText(String(item.value), padL + plotW + 6, cy);
+    });
+  }
+
+  function drawSpikeTimeline(id, events, emptyMsg) {
+    const p = prepChartCanvas(id);
+    if (!p) return;
+    const { ctx, w, h } = p;
+    if (!events || !events.length) {
+      drawEmptyChart(ctx, w, h, emptyMsg || "[ AWAITING LIVE STREAM ]");
+      return;
+    }
+
+    const padL = 24, padR = 14, padT = 24, padB = 26;
+    const plotW = Math.max(40, w - padL - padR);
+    const plotH = Math.max(40, h - padT - padB);
+    drawGrid(ctx, padL, padT, plotW, plotH);
+
+    // Legend
+    const leg = [["OK", "#00ff66"], ["FAIL", "#fbbf24"], ["BLOCKED/LOCKED", "#ff3b5c"]];
+    let lx = padL;
+    ctx.font = "10px Consolas, monospace";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    leg.forEach(([txt, col]) => {
+      ctx.fillStyle = col; ctx.fillRect(lx, 8, 8, 8);
+      ctx.fillStyle = "#d7fbe5"; ctx.fillText(txt, lx + 12, 12);
+      lx += 16 + ctx.measureText(txt).width + 12;
+    });
+
+    const seq = events.slice(0, 32).reverse();
+    const step = plotW / seq.length;
+    const bw = Math.max(4, Math.min(14, step * 0.65));
+
+    ctx.beginPath();
+    seq.forEach((ev, idx) => {
+      let sev = 0.28, col = "#00ff66";
+      if (ev.outcome === "WRONG_PASSWORD" || ev.outcome === "UNKNOWN_USER") {
+        sev = 0.68; col = "#fbbf24";
+      } else if (ev.outcome === "ACCOUNT_LOCKED" || ev.outcome === "IP_BLOCKED") {
+        sev = 0.98; col = "#ff3b5c";
+      }
+      const x = padL + idx * step + step / 2;
+      const bh = sev * plotH;
+      const y = padT + plotH - bh;
+      ctx.fillStyle = col;
+      ctx.fillRect(x - bw / 2, y, bw, bh);
+    });
+
+    // Trendline connecting tops
+    ctx.beginPath();
+    seq.forEach((ev, idx) => {
+      let sev = ev.outcome === "SUCCESS" ? 0.28 : (ev.outcome === "WRONG_PASSWORD" || ev.outcome === "UNKNOWN_USER") ? 0.68 : 0.98;
+      const x = padL + idx * step + step / 2;
+      const y = padT + plotH - sev * plotH;
+      if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = "rgba(139, 255, 179, 0.65)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = "#6ea884";
+    ctx.font = "10px Consolas, monospace";
+    ctx.textAlign = "left";
+    ctx.fillText(seq[0].time || "", padL, padT + plotH + 14);
+    ctx.textAlign = "right";
+    ctx.fillText(seq[seq.length - 1].time || "", padL + plotW, padT + plotH + 14);
+  }
+
+  function renderAdminDashboardCharts(s) {
+    drawDonutChart("dash-outcomes-canvas", [
+      { label: "Success", value: s.stats.successes || 0, color: "#00ff66" },
+      { label: "Failed", value: s.stats.failures || 0, color: "#fbbf24" },
+      { label: "Rejected", value: s.stats.rejected || 0, color: "#ff3b5c" }
+    ], s.stats.attempts || 0, "ATTEMPTS");
+
+    drawSpikeTimeline("dash-timeline-canvas", s.events || [], "[ NO LOGIN EVENTS YET ]");
+
+    const vectors = [];
+    (s.accounts || []).forEach(a => vectors.push({ label: `@${a.username}`, value: a.risk, color: riskColor(a.risk) }));
+    (s.ips || []).forEach(ip => vectors.push({ label: ip.ip, value: ip.risk, color: ip.blocked ? "#ff3b5c" : riskColor(ip.risk) }));
+    vectors.sort((a, b) => b.value - a.value);
+    drawHorizontalBars("dash-risk-canvas", vectors, 100, "[ ALL VECTORS LOW RISK ]");
+  }
+
+  function renderSitesCharts(sites) {
+    const row = $("sites-charts-row");
+    if (!row) return;
+    if (!sites || !sites.length) {
+      row.classList.add("hidden");
+      return;
+    }
+    row.classList.remove("hidden");
+    const sliced = sites.slice(0, 8);
+    const labels = sliced.map(x => x.name);
+    drawBarChart("sites-health-canvas", labels, [
+      { label: "Health", data: sliced.map(x => x.healthScore), color: "#00ff66", colorFn: v => scoreColor(v) },
+      { label: "Scan", data: sliced.map(x => x.scanScore), color: "#34d399" }
+    ], { maxVal: 100, emptyMsg: "[ ADD A WEBSITE TO VIEW GRAPH ]" });
+
+    drawBarChart("sites-threats-canvas", labels, [
+      { label: "Scan Findings", data: sliced.map(x => (x.scanFindings || []).length), color: "#fbbf24" },
+      { label: "Login Alerts", data: sliced.map(x => (x.stats && x.stats.alerts) || 0), color: "#ff3b5c" }
+    ], { emptyMsg: "[ NO THREATS RECORDED ]" });
+  }
+
+  function renderSiteInspectorChart(site) {
+    if (!site) return;
+    if (site.events && site.events.length) {
+      drawSpikeTimeline("insp-site-canvas", site.events, "[ NO SITE LOGIN EVENTS ]");
+    } else {
+      const counts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };
+      (site.scanFindings || []).forEach(f => {
+        if (counts[f.severity] !== undefined) counts[f.severity]++;
+      });
+      drawBarChart("insp-site-canvas",
+        ["Health/10", "Scan/10", "CRIT", "HIGH", "MED", "LOW"],
+        [{
+          label: "Posture",
+          data: [Math.round(site.healthScore / 10), Math.round(site.scanScore / 10), counts.CRITICAL, counts.HIGH, counts.MEDIUM, counts.LOW],
+          color: "#00ff66",
+          colorFn: (v, i) => i <= 1 ? "#00ff66" : (i <= 3 ? "#ff3b5c" : (i === 4 ? "#fbbf24" : "#34d399"))
+        }],
+        { maxVal: 10, emptyMsg: "[ RUN SCAN TO POPULATE ]" }
+      );
+    }
+  }
+
+  function renderAlertCharts(alerts) {
+    const sev = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };
+    const types = {};
+    (alerts || []).forEach(a => {
+      if (sev[a.level] !== undefined) sev[a.level]++;
+      const k = a.typeLabel || a.type || "OTHER";
+      types[k] = (types[k] || 0) + 1;
+    });
+    drawBarChart("alerts-severity-canvas",
+      ["CRITICAL", "HIGH", "MEDIUM", "LOW"],
+      [{ label: "Alerts", data: [sev.CRITICAL, sev.HIGH, sev.MEDIUM, sev.LOW], color: "#00ff66", colorFn: (v, i) => ["#ff4d6d", "#ff3b5c", "#fbbf24", "#00ff66"][i] }],
+      { emptyMsg: "[ NO ALERTS TRIGGERED ]" }
+    );
+    const typeKeys = Object.keys(types).slice(0, 6);
+    drawBarChart("alerts-type-canvas",
+      typeKeys,
+      [{ label: "Triggers", data: typeKeys.map(k => types[k]), color: "#00ff66" }],
+      { emptyMsg: "[ NO RULE TRIGGERS YET ]" }
+    );
+  }
+
+  function renderInvestigationCharts(data) {
+    latestInvData = data;
+    const outCounts = { SUCCESS: 0, WRONG_PASSWORD: 0, UNKNOWN_USER: 0, ACCOUNT_LOCKED: 0, IP_BLOCKED: 0 };
+    (data.events || []).forEach(ev => {
+      if (outCounts[ev.outcome] !== undefined) outCounts[ev.outcome]++;
+    });
+    drawBarChart("inv-outcomes-canvas",
+      ["OK", "BAD_PW", "UNK_USR", "LOCKED", "BLOCKED"],
+      [{
+        label: "Matched",
+        data: [outCounts.SUCCESS, outCounts.WRONG_PASSWORD, outCounts.UNKNOWN_USER, outCounts.ACCOUNT_LOCKED, outCounts.IP_BLOCKED],
+        color: "#00ff66",
+        colorFn: (v, i) => ["#00ff66", "#fbbf24", "#f59e0b", "#ff3b5c", "#ff4d6d"][i]
+      }],
+      { emptyMsg: "[ NO MATCHED EVENTS ]" }
+    );
+
+    const ips = (data.topIps || []).slice(0, 6);
+    drawBarChart("inv-top-ips-canvas",
+      ips.map(r => r.ip),
+      [
+        { label: "Attempts", data: ips.map(r => r.attempts), color: "#00ff66" },
+        { label: "Failures", data: ips.map(r => r.failures + r.rejected), color: "#ff3b5c" }
+      ],
+      { emptyMsg: "[ NO SUSPECT IPS IN VIEW ]" }
+    );
+  }
+
+  function redrawVisibleCharts() {
+    if (latestState) {
+      renderSitesCharts(latestState.sites || []);
+      const activeSite = (latestState.sites || []).find(x => x.siteId === selectedSiteId);
+      if (activeSite) renderSiteInspectorChart(activeSite);
+      if (currentUser && currentUser.role === "ADMIN" && latestState.stats) {
+        renderAdminDashboardCharts(latestState);
+        renderAlertCharts(latestState.alerts || []);
+      }
+    }
+    if (latestInvData) renderInvestigationCharts(latestInvData);
   }
 
   // ---------- Tabs ----------
@@ -240,6 +635,7 @@
       </tr>`).join("");
     }
 
+    renderAdminDashboardCharts(s);
     renderAdminSitesOverview(s.sites || []);
     renderAlerts(s.alerts);
     renderAdmin(s);
@@ -292,11 +688,25 @@
     const isAdmin = currentUser && currentUser.role === "ADMIN";
     document.querySelectorAll(".site-owner-col").forEach(el => el.classList.toggle("hidden", !isAdmin));
 
+    if ($("user-kpi-sites")) {
+      const avgHealth = sites.length
+        ? Math.round(sites.reduce((acc, x) => acc + (x.healthScore || 0), 0) / sites.length)
+        : 100;
+      const activeMonitors = sites.filter(x => x.monitoringEnabled).length;
+      const totalAlerts = sites.reduce((acc, x) => acc + ((x.stats && x.stats.alerts) || 0), 0);
+      $("user-kpi-sites").textContent = String(sites.length);
+      $("user-kpi-health").textContent = `${avgHealth}/100`;
+      $("user-kpi-health").style.color = scoreColor(avgHealth);
+      $("user-kpi-monitors").textContent = String(activeMonitors);
+      $("user-kpi-alerts").textContent = String(totalAlerts);
+    }
+
     const tbody = $("sites-tbody");
     if (!sites.length) {
       tbody.innerHTML = `<tr><td colspan="${isAdmin ? 8 : 7}" class="muted-small">No websites added yet. Enter a website URL above to start detecting threats!</td></tr>`;
       selectedSiteId = null;
       $("site-inspector").classList.add("hidden");
+      renderSitesCharts([]);
       return;
     }
 
@@ -330,6 +740,7 @@
 
     const activeSite = sites.find(x => x.siteId === selectedSiteId);
     if (activeSite) renderSiteInspector(activeSite);
+    renderSitesCharts(sites);
   }
 
   function renderSiteInspector(site) {
@@ -346,6 +757,7 @@
     $("insp-health").style.color = scoreColor(site.healthScore);
     $("insp-scan-score").textContent = `${site.scanScore}/100`;
     $("insp-alerts-count").textContent = String(site.stats.alerts);
+    renderSiteInspectorChart(site);
 
     const findingsEl = $("insp-scan-findings");
     if (!site.scanFindings || !site.scanFindings.length) {
@@ -402,6 +814,7 @@ Content-Type: application/json
 
   // ---------- Alerts ----------
   function renderAlerts(alerts) {
+    renderAlertCharts(alerts);
     const filtered = alertFilter === "ALL" ? alerts : alerts.filter(a => a.level === alertFilter);
     const tbody = $("alerts-tbody");
     if (filtered.length === 0) {
@@ -804,6 +1217,7 @@ Content-Type: application/json
   }
 
   function renderInvestigation(data) {
+    renderInvestigationCharts(data);
     const isAdmin = currentUser && currentUser.role === "ADMIN";
     const topIps = data.topIps || [];
     $("inv-top-ips-tbody").innerHTML = topIps.length
@@ -934,15 +1348,15 @@ Content-Type: application/json
 
   // ---------- Event Wiring ----------
   function initActions() {
-    // Quick topbar actions
-    $("quick-assault-btn").addEventListener("click", () => runScenarioInstant("FULL_ASSAULT"));
-    $("quick-reset-btn").addEventListener("click", async () => {
+    // Quick topbar actions (Admin SOC)
+    onEl("quick-assault-btn", "click", () => runScenarioInstant("FULL_ASSAULT"));
+    onEl("quick-reset-btn", "click", async () => {
       try {
         stopSimulation("System reset.");
         await apiPost("/api/admin/reset");
         sim.rows = [];
         renderSimTable();
-        $("sim-progress-fill").style.width = "0%";
+        if ($("sim-progress-fill")) $("sim-progress-fill").style.width = "0%";
         showToast("System reset complete.");
         await refreshState();
       } catch (err) {
@@ -1119,7 +1533,7 @@ Content-Type: application/json
     });
 
     // Alert level filters
-    $("alert-filters").addEventListener("click", (e) => {
+    onEl("alert-filters", "click", (e) => {
       const btn = e.target.closest(".filter-btn");
       if (!btn) return;
       alertFilter = btn.dataset.level;
@@ -1129,31 +1543,31 @@ Content-Type: application/json
     });
 
     // Simulation controls
-    $("sim-delay").addEventListener("input", (e) => {
-      $("sim-delay-val").textContent = `${e.target.value} ms`;
+    onEl("sim-delay", "input", (e) => {
+      if ($("sim-delay-val")) $("sim-delay-val").textContent = `${e.target.value} ms`;
     });
-    $("sim-start-btn").addEventListener("click", () => startSimulation($("sim-scenario").value));
-    $("sim-stop-btn").addEventListener("click", () => stopSimulation("Stopped by user."));
-    $("sim-instant-btn").addEventListener("click", () => runScenarioInstant($("sim-scenario").value));
+    onEl("sim-start-btn", "click", () => startSimulation($("sim-scenario").value));
+    onEl("sim-stop-btn", "click", () => stopSimulation("Stopped by user."));
+    onEl("sim-instant-btn", "click", () => runScenarioInstant($("sim-scenario").value));
 
     // Replay controls
-    $("replay-start-btn").addEventListener("click", startReplay);
-    $("replay-pause-btn").addEventListener("click", stopReplay);
-    $("replay-all-btn").addEventListener("click", () => {
+    onEl("replay-start-btn", "click", startReplay);
+    onEl("replay-pause-btn", "click", stopReplay);
+    onEl("replay-all-btn", "click", () => {
       stopReplay();
       if (latestState) syncReplayFromState(latestState.timeline);
     });
-    $("replay-slider").addEventListener("input", (e) => {
+    onEl("replay-slider", "input", (e) => {
       stopReplay();
       replay.pos = parseInt(e.target.value, 10) || 0;
       renderReplayUpTo(replay.pos);
     });
 
     // Manual login form
-    $("login-ip-preset").addEventListener("change", (e) => {
-      if (e.target.value) $("login-ip").value = e.target.value;
+    onEl("login-ip-preset", "change", (e) => {
+      if (e.target.value && $("login-ip")) $("login-ip").value = e.target.value;
     });
-    $("login-form").addEventListener("submit", async (e) => {
+    onEl("login-form", "submit", async (e) => {
       e.preventDefault();
       const payload = {
         username: $("login-user").value.trim(),
@@ -1194,7 +1608,7 @@ Content-Type: application/json
     });
 
     // Admin block IP form
-    $("block-ip-form").addEventListener("submit", async (e) => {
+    onEl("block-ip-form", "submit", async (e) => {
       e.preventDefault();
       try {
         const res = await apiPost("/api/admin/block", {
@@ -1211,7 +1625,7 @@ Content-Type: application/json
     });
 
     // Admin unlock button
-    $("unlock-user-btn").addEventListener("click", async () => {
+    onEl("unlock-user-btn", "click", async () => {
       try {
         const username = $("unlock-user-select").value;
         const res = await apiPost("/api/admin/unlock", { username });
@@ -1224,7 +1638,7 @@ Content-Type: application/json
     });
 
     // Config checkboxes
-    $("cfg-autolock").addEventListener("change", async (e) => {
+    onEl("cfg-autolock", "change", async (e) => {
       try {
         await apiPost("/api/admin/config", { autoLock: e.target.checked });
         showToast(`Auto-lock ${e.target.checked ? "enabled" : "disabled"}.`);
@@ -1233,7 +1647,7 @@ Content-Type: application/json
         showToast(err.message);
       }
     });
-    $("cfg-autoblock").addEventListener("change", async (e) => {
+    onEl("cfg-autoblock", "change", async (e) => {
       try {
         await apiPost("/api/admin/config", { autoBlock: e.target.checked });
         showToast(`Auto-block ${e.target.checked ? "enabled" : "disabled"}.`);
@@ -1242,7 +1656,7 @@ Content-Type: application/json
         showToast(err.message);
       }
     });
-    $("cfg-demomode").addEventListener("change", async (e) => {
+    onEl("cfg-demomode", "change", async (e) => {
       try {
         const res = await apiPost("/api/admin/config", { demoMode: e.target.checked });
         demoModeEnabled = Boolean(res.demoMode);
@@ -1253,7 +1667,7 @@ Content-Type: application/json
         showToast(err.message);
       }
     });
-    $("demo-mode-pill").addEventListener("click", async () => {
+    onEl("demo-mode-pill", "click", async () => {
       try {
         const next = !demoModeEnabled;
         const res = await apiPost("/api/admin/config", { demoMode: next });
@@ -1271,14 +1685,14 @@ Content-Type: application/json
     });
 
     // Reset button in Admin tab
-    $("admin-reset-btn").addEventListener("click", async () => {
+    onEl("admin-reset-btn", "click", async () => {
       if (!confirm("Clear all logs, alerts, locks and the IP blocklist?")) return;
       try {
         stopSimulation("System reset.");
         await apiPost("/api/admin/reset");
         sim.rows = [];
         renderSimTable();
-        $("sim-progress-fill").style.width = "0%";
+        if ($("sim-progress-fill")) $("sim-progress-fill").style.width = "0%";
         $("admin-feedback").textContent = "System reset complete.";
         await refreshState();
       } catch (err) {
@@ -1288,13 +1702,12 @@ Content-Type: application/json
     });
 
     // Topbar Twilio pill jumps to Admin & Rules
-    $("twilio-pill-btn").addEventListener("click", () => {
-      document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === "admin"));
-      document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === "tab-admin"));
+    onEl("twilio-pill-btn", "click", () => {
+      activateTab("admin");
     });
 
     // Twilio config form
-    $("twilio-form").addEventListener("submit", async (e) => {
+    onEl("twilio-form", "submit", async (e) => {
       e.preventDefault();
       try {
         const res = await apiPost("/api/admin/twilio/config", {
@@ -1317,7 +1730,7 @@ Content-Type: application/json
     });
 
     // Twilio test alert button
-    $("twilio-test-btn").addEventListener("click", async () => {
+    onEl("twilio-test-btn", "click", async () => {
       $("twilio-feedback").textContent = "Sending test alert via Twilio...";
       try {
         const res = await apiPost("/api/admin/twilio/test");
@@ -1332,7 +1745,7 @@ Content-Type: application/json
     });
 
     // Outbound webhook config & test
-    $("webhook-form").addEventListener("submit", async (e) => {
+    onEl("webhook-form", "submit", async (e) => {
       e.preventDefault();
       try {
         const res = await apiPost("/api/admin/webhook/config", {
@@ -1348,7 +1761,7 @@ Content-Type: application/json
         $("webhook-feedback").textContent = err.message;
       }
     });
-    $("webhook-test-btn").addEventListener("click", async () => {
+    onEl("webhook-test-btn", "click", async () => {
       $("webhook-feedback").textContent = "Sending test webhook...";
       try {
         const res = await apiPost("/api/admin/webhook/test");
@@ -1362,12 +1775,30 @@ Content-Type: application/json
       }
     });
 
+    // User password update
+    onEl("user-pw-form", "submit", async (e) => {
+      e.preventDefault();
+      try {
+        const res = await apiPost("/api/auth/password", {
+          currentPassword: $("pw-current").value,
+          newPassword: $("pw-new").value
+        });
+        $("pw-current").value = "";
+        $("pw-new").value = "";
+        if ($("pw-feedback")) $("pw-feedback").textContent = res.message;
+        showToast(res.message);
+      } catch (err) {
+        if ($("pw-feedback")) $("pw-feedback").textContent = err.message;
+        showToast(err.message);
+      }
+    });
+
     // Threat Investigation Center & CSV Export
-    $("inv-search-form").addEventListener("submit", async (e) => {
+    onEl("inv-search-form", "submit", async (e) => {
       e.preventDefault();
       await loadInvestigation();
     });
-    $("inv-clear-btn").addEventListener("click", async () => {
+    onEl("inv-clear-btn", "click", async () => {
       $("inv-query").value = "";
       $("inv-source").value = "ALL";
       $("inv-level").value = "ALL";
@@ -1375,13 +1806,13 @@ Content-Type: application/json
       invPivot = "";
       await loadInvestigation();
     });
-    $("dash-export-events-btn").addEventListener("click", () => downloadCsv("/api/export/events.csv", ""));
-    $("alerts-export-csv-btn").addEventListener("click", () => {
+    onEl("dash-export-events-btn", "click", () => downloadCsv("/api/export/events.csv", ""));
+    onEl("alerts-export-csv-btn", "click", () => {
       const q = alertFilter && alertFilter !== "ALL" ? `level=${encodeURIComponent(alertFilter)}` : "";
       downloadCsv("/api/export/alerts.csv", q);
     });
-    $("inv-export-events-btn").addEventListener("click", () => downloadCsv("/api/export/events.csv", investigateQueryString(false)));
-    $("inv-export-alerts-btn").addEventListener("click", () => downloadCsv("/api/export/alerts.csv", investigateQueryString(false)));
+    onEl("inv-export-events-btn", "click", () => downloadCsv("/api/export/events.csv", investigateQueryString(false)));
+    onEl("inv-export-alerts-btn", "click", () => downloadCsv("/api/export/alerts.csv", investigateQueryString(false)));
   }
 
   // ---------- Auth Screen Matrix Rain ----------
@@ -1456,11 +1887,17 @@ Content-Type: application/json
   // ---------- Auth Screen ----------
   function setAuthMode(mode) {
     authMode = mode;
-    $("auth-tab-login").classList.toggle("active", mode === "login");
-    $("auth-tab-register").classList.toggle("active", mode === "register");
-    $("auth-submit-btn").textContent = mode === "login" ? "AUTHENTICATE \u2192" : "REGISTER OPERATOR \u2192";
-    $("auth-password").autocomplete = mode === "login" ? "current-password" : "new-password";
-    $("auth-error").classList.add("hidden");
+    if ($("auth-tab-login")) $("auth-tab-login").classList.toggle("active", mode === "login");
+    if ($("auth-tab-register")) $("auth-tab-register").classList.toggle("active", mode === "register");
+    if ($("auth-submit-btn")) {
+      if (PORTAL_MODE === "ADMIN") {
+        $("auth-submit-btn").textContent = "UNLOCK ADMIN SOC \u2192";
+      } else {
+        $("auth-submit-btn").textContent = mode === "login" ? "OPEN USER DASHBOARD \u2192" : "CREATE USER ACCOUNT \u2192";
+      }
+    }
+    if ($("auth-password")) $("auth-password").autocomplete = mode === "login" ? "current-password" : "new-password";
+    if ($("auth-error")) $("auth-error").classList.add("hidden");
   }
 
   function showAuthError(msg) {
@@ -1472,6 +1909,7 @@ Content-Type: application/json
   function activateTab(tabName) {
     document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === tabName));
     document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === "tab-" + tabName));
+    requestAnimationFrame(redrawVisibleCharts);
   }
 
   function applyRoleUi(user) {
@@ -1491,20 +1929,22 @@ Content-Type: application/json
       ? "All Users' Monitored Websites"
       : "Your Monitored Websites";
 
-    activateTab(isAdmin ? "dashboard" : "websites");
+    activateTab(isAdmin && PORTAL_MODE === "ADMIN" ? "dashboard" : "websites");
 
-    $("quick-reset-btn").disabled = !isAdmin;
-    $("quick-reset-btn").title = isAdmin ? "Reset system" : "Admin role required";
-    $("analyst-readonly-banner").classList.toggle("hidden", isAdmin);
-    $("unlock-user-btn").disabled = !isAdmin;
-    $("cfg-autolock").disabled = !isAdmin;
-    $("cfg-autoblock").disabled = !isAdmin;
-    $("admin-reset-btn").disabled = !isAdmin;
-    $("twilio-test-btn").disabled = !isAdmin;
-    $("webhook-test-btn").disabled = !isAdmin;
-    document.querySelector("#block-ip-form button[type='submit']").disabled = !isAdmin;
-    document.querySelector("#twilio-form button[type='submit']").disabled = !isAdmin;
-    document.querySelector("#webhook-form button[type='submit']").disabled = !isAdmin;
+    const setDisabled = (id, dis) => { const el = $(id); if (el) el.disabled = dis; };
+    setDisabled("quick-reset-btn", !isAdmin);
+    if ($("quick-reset-btn")) $("quick-reset-btn").title = isAdmin ? "Reset system" : "Admin role required";
+    if ($("analyst-readonly-banner")) $("analyst-readonly-banner").classList.toggle("hidden", isAdmin);
+    setDisabled("unlock-user-btn", !isAdmin);
+    setDisabled("cfg-autolock", !isAdmin);
+    setDisabled("cfg-autoblock", !isAdmin);
+    setDisabled("admin-reset-btn", !isAdmin);
+    setDisabled("twilio-test-btn", !isAdmin);
+    setDisabled("webhook-test-btn", !isAdmin);
+    ["#block-ip-form", "#twilio-form", "#webhook-form"].forEach(sel => {
+      const btn = document.querySelector(`${sel} button[type='submit']`);
+      if (btn) btn.disabled = !isAdmin;
+    });
   }
 
   function disconnectSse() {
@@ -1547,6 +1987,7 @@ Content-Type: application/json
     twilioFormInitialized = false;
     webhookFormInitialized = false;
     invPivot = "";
+    latestInvData = null;
     document.body.classList.remove("dashboard-active");
     $("app-shell").classList.add("hidden");
     $("auth-screen").classList.remove("hidden");
@@ -1555,6 +1996,16 @@ Content-Type: application/json
   }
 
   async function enterDashboard(user) {
+    // Strict portal separation: never show Admin SOC to USER, and never dump ADMIN into User Dashboard
+    if (PORTAL_MODE === "ADMIN" && user.role !== "ADMIN") {
+      exitToLogin(`Access denied: '${user.username}' is a USER account. Use the User Portal (/index.html) or sign in with an ADMIN account.`);
+      return;
+    }
+    if (PORTAL_MODE === "USER" && user.role === "ADMIN") {
+      exitToLogin(`Administrator '${user.username}' must sign in at the Admin SOC Portal (/admin.html).`);
+      return;
+    }
+
     document.body.classList.add("dashboard-active");
     startAuthMatrix();
     applyRoleUi(user);
@@ -1564,8 +2015,8 @@ Content-Type: application/json
     try {
       scenarios = await apiGet("/api/scenarios");
       const opts = scenarios.map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join("");
-      $("sim-scenario").innerHTML = opts;
-      $("site-sim-scenario").innerHTML = opts;
+      if ($("sim-scenario")) $("sim-scenario").innerHTML = opts;
+      if ($("site-sim-scenario")) $("site-sim-scenario").innerHTML = opts;
     } catch {
       showToast("Failed to load attack scenarios.");
     }
@@ -1578,8 +2029,8 @@ Content-Type: application/json
   }
 
   function initAuthUi() {
-    $("auth-tab-login").addEventListener("click", () => setAuthMode("login"));
-    $("auth-tab-register").addEventListener("click", () => setAuthMode("register"));
+    onEl("auth-tab-login", "click", () => setAuthMode("login"));
+    onEl("auth-tab-register", "click", () => setAuthMode("register"));
 
     document.querySelectorAll("[data-demo-auth]").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -1594,10 +2045,12 @@ Content-Type: application/json
       $("auth-error").classList.add("hidden");
       const username = $("auth-username").value.trim();
       const password = $("auth-password").value;
-      const endpoint = authMode === "login" ? "/api/auth/login" : "/api/auth/register";
+      const adminKey = $("auth-admin-key") ? $("auth-admin-key").value.trim() : "";
+      const endpoint = (PORTAL_MODE !== "ADMIN" && authMode === "register") ? "/api/auth/register" : "/api/auth/login";
       try {
-        const res = await apiPost(endpoint, { username, password });
+        const res = await apiPost(endpoint, { username, password, portal: PORTAL_MODE, adminKey });
         $("auth-password").value = "";
+        if ($("auth-admin-key")) $("auth-admin-key").value = "";
         showToast(res.message || "Signed in.");
         await enterDashboard(res.user);
       } catch (err) {
@@ -1650,5 +2103,6 @@ Content-Type: application/json
     exitToLogin("");
   }
 
+  window.addEventListener("resize", () => requestAnimationFrame(redrawVisibleCharts));
   boot();
 })();

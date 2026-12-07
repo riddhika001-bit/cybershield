@@ -32,6 +32,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -65,6 +67,7 @@ public class WebMain {
     private final WebhookNotifier webhook;
     private final WebsiteMonitorService siteMonitor;
     private final Path webRoot;
+    private final String adminSecurityKey;
 
     private static final class SseClient {
         final OutputStream os;
@@ -96,6 +99,7 @@ public class WebMain {
 
     public WebMain(Path webRoot, Path dataDir) {
         this.webRoot = webRoot;
+        this.adminSecurityKey = loadOrCreateAdminKey(dataDir);
         this.auth = new AuthService(dataDir);
         this.dashboardAuth = new DashboardAuthService(dataDir);
         this.webhook = new WebhookNotifier(dataDir);
@@ -170,7 +174,10 @@ public class WebMain {
         String url = "http://localhost:" + port;
         System.out.println("====================================================");
         System.out.println("  CyberShield Localhost Dashboard is running!");
-        System.out.println("  URL: " + url);
+        System.out.println("  Landing Page: " + url + "/");
+        System.out.println("  User Portal:  " + url + "/index.html");
+        System.out.println("  Admin Portal: " + url + "/admin.html");
+        System.out.println("  Admin Security Key: " + adminSecurityKey);
         System.out.println("  Web root: " + webRoot.toAbsolutePath());
         System.out.println("  Press Ctrl+C to stop.");
         System.out.println("====================================================");
@@ -216,14 +223,40 @@ public class WebMain {
 
         String username = JsonUtil.str(body, "username");
         String password = JsonUtil.str(body, "password");
-        DashboardAuthService.LoginOutcome out = dashboardAuth.login(username, password, now);
-        auth.recordExternalAttempt(username, clientIp, out.ok(), now);
+        String portal = JsonUtil.str(body, "portal").trim().toUpperCase();
+        if (portal.isEmpty()) portal = "USER";
+        String suppliedAdminKey = JsonUtil.str(body, "adminKey").trim();
 
+        DashboardAuthService.LoginOutcome out = dashboardAuth.login(username, password, now);
         if (!out.ok()) {
+            auth.recordExternalAttempt(username, clientIp, false, now);
             sendJson(ex, 401, errorJson(out.message()));
             return;
         }
+
         DashboardAuthService.Session s = out.session();
+        if (s.role() == DashboardAuthService.Role.ADMIN) {
+            if (!"ADMIN".equals(portal)) {
+                dashboardAuth.logout(s.token());
+                sendJson(ex, 403, errorJson("Administrator accounts must sign in at the Admin SOC Portal (/admin.html)."));
+                return;
+            }
+            boolean keyOk = MessageDigest.isEqual(
+                    adminSecurityKey.getBytes(StandardCharsets.UTF_8),
+                    suppliedAdminKey.getBytes(StandardCharsets.UTF_8));
+            if (!keyOk) {
+                dashboardAuth.logout(s.token());
+                auth.recordExternalAttempt(username, clientIp, false, now);
+                sendJson(ex, 403, errorJson("Invalid Admin Security Key. Check server console or data/admin.key."));
+                return;
+            }
+        } else if ("ADMIN".equals(portal)) {
+            dashboardAuth.logout(s.token());
+            sendJson(ex, 403, errorJson("Access denied: Standard USER accounts cannot access the Admin SOC Portal. Use the User Portal (/index.html)."));
+            return;
+        }
+
+        auth.recordExternalAttempt(username, clientIp, true, now);
         setSessionCookie(ex, s.token(), 12 * 60 * 60);
         sendJson(ex, 200, "{\"ok\":true,\"message\":" + JsonUtil.escape(out.message()) + ","
                 + "\"user\":{\"username\":" + JsonUtil.escape(s.username()) + ",\"role\":" + JsonUtil.escape(s.role().name()) + "},"
@@ -1203,8 +1236,10 @@ public class WebMain {
         String rel;
         if ("/".equals(rawPath)) {
             rel = Files.isRegularFile(webRoot.resolve("landing.html")) ? "landing.html" : "index.html";
-        } else if ("/dashboard".equals(rawPath)) {
+        } else if ("/dashboard".equals(rawPath) || "/user".equals(rawPath) || "/user.html".equals(rawPath)) {
             rel = "index.html";
+        } else if ("/admin".equals(rawPath)) {
+            rel = "admin.html";
         } else {
             rel = rawPath.substring(1);
         }
@@ -1737,6 +1772,37 @@ public class WebMain {
             if (flag.equalsIgnoreCase(a)) return true;
         }
         return false;
+    }
+
+    private static String loadOrCreateAdminKey(Path dataDir) {
+        String envKey = System.getenv("CYBERSHIELD_ADMIN_KEY");
+        if (envKey != null && !envKey.isBlank()) {
+            return envKey.trim();
+        }
+        if (dataDir != null) {
+            Path keyFile = dataDir.resolve("admin.key");
+            try {
+                if (Files.isRegularFile(keyFile)) {
+                    String existing = Files.readString(keyFile, StandardCharsets.UTF_8).trim();
+                    if (!existing.isEmpty()) return existing;
+                }
+                Files.createDirectories(dataDir);
+                String generated = generateAdminKey();
+                Files.writeString(keyFile, generated + System.lineSeparator(), StandardCharsets.UTF_8);
+                return generated;
+            } catch (IOException ignored) {
+                // fall back to ephemeral key
+            }
+        }
+        return generateAdminKey();
+    }
+
+    private static String generateAdminKey() {
+        byte[] raw = new byte[8];
+        new SecureRandom().nextBytes(raw);
+        StringBuilder sb = new StringBuilder("CS-ADM-");
+        for (byte b : raw) sb.append(String.format("%02X", b));
+        return sb.toString();
     }
 
     private static Path resolveWebRoot() {

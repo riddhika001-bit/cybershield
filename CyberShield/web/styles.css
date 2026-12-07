@@ -223,6 +223,25 @@ body {
   gap: 14px;
 }
 
+.charts-3col {
+  display: grid;
+  grid-template-columns: 0.9fr 1.15fr 1.1fr;
+  gap: 14px;
+}
+
+.chart-canvas {
+  width: 100%;
+  height: 210px;
+  display: block;
+  border: 1px solid rgba(0, 255, 102, 0.16);
+  border-radius: 8px;
+  background: rgba(0, 8, 4, 0.78);
+}
+
+.chart-canvas-sm {
+  height: 170px;
+}
+
 .alerts-layout {
   display: grid;
   grid-template-columns: 1.35fr 1fr;
@@ -236,7 +255,7 @@ body {
 }
 
 @media (max-width: 1060px) {
-  .top-grid, .mid-grid, .two-col, .alerts-layout {
+  .top-grid, .mid-grid, .two-col, .charts-3col, .alerts-layout {
     grid-template-columns: 1fr;
   }
 }
@@ -591,11 +610,12 @@ input:focus, select:focus { border-color: var(--accent); }
 /* Auth Screen (Matches Matrix Hacker Landing Page) */
 .auth-screen {
   position: relative;
+  z-index: 2;
   min-height: 100vh;
   display: grid;
   place-items: center;
   padding: 20px;
-  background: #020604;
+  background: transparent;
   font-family: var(--mono);
   overflow: hidden;
 }

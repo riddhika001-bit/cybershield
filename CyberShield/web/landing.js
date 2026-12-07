@@ -350,14 +350,31 @@
   requestAnimationFrame(updateScrollDrivenAnimations);
 
   // ---------- 5. Check Active CyberShield Session for CTA Label ----------
+  const switchLink = $("nav-switch-link");
+  if (switchLink) {
+    switchLink.addEventListener("click", async (e) => {
+      e.preventDefault();
+      try { await fetch("/api/auth/logout", { method: "POST" }); } catch { /* ignore */ }
+      window.location.href = "/index.html";
+    });
+  }
+
   fetch("/api/auth/me", { cache: "no-store" })
     .then(r => r.json())
     .then(me => {
       if (me && me.authenticated && me.user) {
         const name = me.user.username;
-        $("nav-console-btn").textContent = `SOC (${name}) →`;
-        $("hero-launch-btn").firstElementChild.textContent = `OPEN ACTIVE SOC (${name.toUpperCase()})`;
-        $("footer-launch-btn").textContent = `RESUME SOC SESSION (${name.toUpperCase()}) →`;
+        const isAdm = me.user.role === "ADMIN";
+        const targetHref = isAdm ? "/admin.html" : "/index.html";
+        const roleLabel = isAdm ? "ADMIN SOC" : "USER DASHBOARD";
+        $("nav-console-btn").textContent = `${roleLabel} (${name}) \u2192`;
+        $("nav-console-btn").href = targetHref;
+        if ($("nav-admin-link")) $("nav-admin-link").style.display = isAdm ? "none" : "";
+        if (switchLink) switchLink.style.display = "";
+        $("hero-launch-btn").href = targetHref;
+        $("hero-launch-btn").firstElementChild.textContent = `OPEN ${roleLabel} (${name.toUpperCase()})`;
+        $("footer-launch-btn").href = targetHref;
+        $("footer-launch-btn").textContent = `RESUME ${roleLabel} (${name.toUpperCase()}) \u2192`;
       }
     })
     .catch(() => { /* ignore offline preview */ });

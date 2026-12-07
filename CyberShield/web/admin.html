@@ -1,0 +1,1057 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CyberShield — Admin SOC Command Center</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body data-portal="ADMIN">
+  <canvas id="auth-matrix-canvas" class="auth-matrix-canvas" aria-hidden="true"></canvas>
+  <div class="auth-scanlines" aria-hidden="true"></div>
+  <div class="auth-vignette" aria-hidden="true"></div>
+
+  <div id="auth-screen" class="auth-screen">
+
+    <div class="auth-card auth-card-admin">
+      <div class="auth-term-bar">
+        <div class="auth-term-dots"><span></span><span></span><span></span></div>
+        <span class="auth-term-title">root@cybershield:~/admin-soc --restricted</span>
+        <span class="auth-term-badge" style="color:#ff6b84;">ADMIN KEY REQUIRED</span>
+      </div>
+
+      <div class="auth-card-inner">
+        <div class="auth-brand">
+          <div class="brand-icon auth-brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 2L4 5v6c0 5.25 3.4 10.15 8 11.5 4.6-1.35 8-6.25 8-11.5V5l-8-3z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+          </div>
+          <div>
+            <h1>CYBER<span class="auth-neon">SHIELD</span> <span class="tag auth-tag" style="color:#fda4af;border-color:rgba(255,59,92,0.5);background:rgba(255,59,92,0.14);">ADMIN SOC</span></h1>
+            <p class="subtitle auth-subtitle"><span class="auth-blink">&gt;_</span> Administrator verification required</p>
+          </div>
+        </div>
+
+        <div id="auth-live-strip" class="auth-live-strip">
+          [RESTRICTED] ADMIN role + Admin Security Key enforced server-side
+        </div>
+
+        <form id="auth-form" class="stack-form">
+          <div class="field">
+            <label for="auth-username">ADMIN USERNAME</label>
+            <input id="auth-username" type="text" placeholder="Enter administrator username" required autocomplete="username">
+          </div>
+          <div class="field">
+            <label for="auth-password">ADMIN PASSWORD</label>
+            <input id="auth-password" type="password" placeholder="Enter administrator password" required autocomplete="current-password">
+          </div>
+          <div class="field">
+            <label for="auth-admin-key">ADMIN SECURITY KEY <span class="muted-small">(see server console / data/admin.key)</span></label>
+            <input id="auth-admin-key" type="password" placeholder="CS-ADM-..." required autocomplete="off">
+          </div>
+          <div id="auth-error" class="auth-error hidden"></div>
+          <button id="auth-submit-btn" class="btn btn-primary auth-cyber-btn" type="submit">UNLOCK ADMIN SOC &rarr;</button>
+        </form>
+
+        <div class="auth-back-row" style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <a href="/" class="auth-back-link">&larr; MATRIX LANDING</a>
+          <a href="/index.html" class="auth-back-link">STANDARD USER PORTAL &rarr;</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L4 5v6c0 5.25 3.4 10.15 8 11.5 4.6-1.35 8-6.25 8-11.5V5l-8-3z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <h1>CYBER<span class="auth-neon">SHIELD</span> <span class="tag">ADMIN SOC COMMAND</span></h1>
+          <p class="subtitle">&gt;_ Global Threat Engine + Multi-Site Monitoring + Response Rules</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="conn-pill" class="pill pill-live">
+          <span class="dot"></span> LIVE
+        </span>
+        <span id="user-pill" class="pill pill-user">user</span>
+        <button id="demo-mode-pill" class="pill pill-btn" data-admin-only="true" type="button" title="Toggle Optional Demo Mode for Presentations">
+          Mode: REAL
+        </button>
+        <button id="twilio-pill-btn" class="pill pill-btn" data-admin-only="true" type="button" title="Configure Twilio alerts">
+          Twilio: OFF
+        </button>
+        <button id="quick-assault-btn" class="btn btn-primary" data-admin-only="true" data-demo-only="true" type="button">
+          Simulate Full Assault
+        </button>
+        <button id="quick-reset-btn" class="btn btn-ghost" data-admin-only="true" type="button">
+          Reset
+        </button>
+        <button id="logout-btn" class="btn btn-ghost" type="button">
+          Logout
+        </button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Dashboard sections">
+      <button class="tab active" data-tab="dashboard" data-admin-only="true" type="button">
+        Dashboard
+      </button>
+      <button id="websites-tab-btn" class="tab" data-tab="websites" type="button">
+        <span id="websites-tab-label">My Websites</span> <span id="sites-count-badge" class="tab-badge">0</span>
+      </button>
+      <button id="investigate-tab-btn" class="tab" data-tab="investigate" type="button">
+        Investigation Center
+      </button>
+      <button class="tab" data-tab="simulation" data-admin-only="true" data-demo-only="true" type="button">
+        Attack Simulation <span id="sim-running-badge" class="tab-badge hidden">RUN</span>
+      </button>
+      <button class="tab" data-tab="alerts" data-admin-only="true" type="button">
+        Threat Alerts <span id="alerts-count-badge" class="tab-badge">0</span>
+      </button>
+      <button class="tab" data-tab="replay" data-admin-only="true" type="button">
+        Attack Replay
+      </button>
+      <button class="tab" data-tab="login" data-admin-only="true" data-demo-only="true" type="button">
+        Manual Login
+      </button>
+      <button class="tab" data-tab="admin" data-admin-only="true" type="button">
+        Admin &amp; Rules
+      </button>
+    </nav>
+
+    <main class="content">
+      <!-- ==================== TAB 1: DASHBOARD ==================== -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <div class="top-grid">
+          <div class="card health-card">
+            <div class="card-header">
+              <h2>Security Health Score</h2>
+              <span id="health-status-badge" class="badge badge-ok">SECURE</span>
+            </div>
+            <div class="gauge-wrap">
+              <svg class="gauge" viewBox="0 0 120 120">
+                <circle class="gauge-bg" cx="60" cy="60" r="50" />
+                <circle id="gauge-arc" class="gauge-arc" cx="60" cy="60" r="50"
+                        stroke-dasharray="314.16" stroke-dashoffset="0" />
+              </svg>
+              <div class="gauge-center">
+                <span id="health-score-num" class="gauge-num">100</span>
+                <span class="gauge-unit">/ 100</span>
+              </div>
+            </div>
+            <p class="muted-note">Auto-recovers as the 60s sliding window slides &amp; locks expire</p>
+          </div>
+
+          <div class="card breakdown-card">
+            <div class="card-header">
+              <h2>Why This Score?</h2>
+              <span class="muted-small">Explainable Penalties</span>
+            </div>
+            <ul id="health-breakdown" class="breakdown-list"></ul>
+          </div>
+
+          <div class="card kpi-card">
+            <div class="card-header">
+              <h2>Live Telemetry</h2>
+              <span class="muted-small" id="window-summary-pill">Window: 60s</span>
+            </div>
+            <div class="kpi-grid">
+              <div class="kpi-item">
+                <span class="kpi-label">Total Attempts</span>
+                <strong id="stat-attempts" class="kpi-val">0</strong>
+              </div>
+              <div class="kpi-item">
+                <span class="kpi-label">Successful</span>
+                <strong id="stat-successes" class="kpi-val text-ok">0</strong>
+              </div>
+              <div class="kpi-item">
+                <span class="kpi-label">Failed Logins</span>
+                <strong id="stat-failures" class="kpi-val text-warn">0</strong>
+              </div>
+              <div class="kpi-item">
+                <span class="kpi-label">Rejected</span>
+                <strong id="stat-rejected" class="kpi-val text-danger">0</strong>
+              </div>
+              <div class="kpi-item">
+                <span class="kpi-label">Locked Now</span>
+                <strong id="stat-locked" class="kpi-val text-danger">0</strong>
+              </div>
+              <div class="kpi-item">
+                <span class="kpi-label">Blocked IPs</span>
+                <strong id="stat-blocked" class="kpi-val text-danger">0</strong>
+              </div>
+              <div class="kpi-item kpi-wide">
+                <span class="kpi-label">Threat Alerts Raised</span>
+                <strong id="stat-alerts" class="kpi-val">0</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="charts-3col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Auth Outcomes Graph</h2>
+              <span class="muted-small">Success vs Fail vs Rejected</span>
+            </div>
+            <canvas id="dash-outcomes-canvas" class="chart-canvas"></canvas>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2>Live Login &amp; Spike Stream</h2>
+              <span class="muted-small">Recent event intensity</span>
+            </div>
+            <canvas id="dash-timeline-canvas" class="chart-canvas"></canvas>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2>Risk Vectors (0–100)</h2>
+              <span class="muted-small">Accounts &amp; IPs</span>
+            </div>
+            <canvas id="dash-risk-canvas" class="chart-canvas"></canvas>
+          </div>
+        </div>
+
+        <div class="mid-grid">
+          <div class="card">
+            <div class="card-header">
+              <h2>Accounts (Live Sliding Window Risk)</h2>
+              <span class="muted-small">5 demo users</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Account</th>
+                    <th>Status</th>
+                    <th>Failures</th>
+                    <th>IPs</th>
+                    <th>Risk</th>
+                    <th>Level</th>
+                    <th>Locks</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="accounts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Suspicious IP Addresses</h2>
+              <span class="muted-small">Sorted by risk</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>IP Address</th>
+                    <th>Failures</th>
+                    <th>Users</th>
+                    <th>Risk</th>
+                    <th>Level</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="ips-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Live Login Events (Newest First)</h2>
+            <div class="btn-group">
+              <span class="muted-small" id="events-count-label">0 events</span>
+              <button id="dash-export-events-btn" class="btn btn-sm btn-secondary" type="button">Export CSV</button>
+            </div>
+          </div>
+          <div class="table-wrap table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Username</th>
+                  <th>Source IP</th>
+                  <th>Outcome</th>
+                </tr>
+              </thead>
+              <tbody id="events-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>All Monitored User Websites</h2>
+            <span class="muted-small" id="admin-sites-summary">0 websites monitored</span>
+          </div>
+          <div class="table-wrap table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Owner</th>
+                  <th>Website</th>
+                  <th>URL</th>
+                  <th>Status</th>
+                  <th>Health</th>
+                  <th>Threats</th>
+                  <th>Last Scan</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="admin-sites-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB: MONITORED WEBSITES (USER + ADMIN) ==================== -->
+      <section id="tab-websites" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2 id="sites-portal-title">Add Your Website for Threat Detection</h2>
+            <span class="muted-small">Instant security scan + 60s continuous monitoring + live login webhook</span>
+          </div>
+          <form id="add-site-form" class="inline-form">
+            <input id="site-name-input" type="text" placeholder="Website name (optional, e.g. My Store)">
+            <input id="site-url-input" type="text" placeholder="https://your-website.com or http://localhost:3000" required style="flex:2;min-width:220px;">
+            <input id="site-phone-input" type="text" placeholder="Alert phone / WhatsApp (optional, e.g. +91...)">
+            <button class="btn btn-primary" type="submit">Add &amp; Monitor Website</button>
+          </form>
+          <div id="site-form-feedback" class="feedback-line"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 id="sites-list-title">Your Monitored Websites</h2>
+            <span class="muted-small" id="sites-list-subtitle">Click a website to inspect threats and live activity</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th class="site-owner-col">Owner</th>
+                  <th>Website</th>
+                  <th>URL</th>
+                  <th>Status</th>
+                  <th>Health</th>
+                  <th>Auto-Scan</th>
+                  <th>Threats</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="sites-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="sites-charts-row" class="two-col hidden">
+          <div class="card">
+            <div class="card-header">
+              <h2>Website Health &amp; Scan Scores</h2>
+              <span class="muted-small">Health vs Security Scan (0–100)</span>
+            </div>
+            <canvas id="sites-health-canvas" class="chart-canvas"></canvas>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2>Threats &amp; Findings per Site</h2>
+              <span class="muted-small">Scan Findings + Login Alerts</span>
+            </div>
+            <canvas id="sites-threats-canvas" class="chart-canvas"></canvas>
+          </div>
+        </div>
+
+        <div id="site-inspector" class="stack-col hidden">
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header">
+                <h2 id="insp-site-title">Website Inspector</h2>
+                <span id="insp-site-status" class="badge badge-ok">ONLINE</span>
+              </div>
+              <div id="insp-site-meta" class="muted-small" style="margin-bottom:12px;"></div>
+              <div class="kpi-grid">
+                <div class="kpi-item">
+                  <span class="kpi-label">Site Health</span>
+                  <strong id="insp-health" class="kpi-val">100</strong>
+                </div>
+                <div class="kpi-item">
+                  <span class="kpi-label">Scan Score</span>
+                  <strong id="insp-scan-score" class="kpi-val">100</strong>
+                </div>
+                <div class="kpi-item">
+                  <span class="kpi-label">Login Alerts</span>
+                  <strong id="insp-alerts-count" class="kpi-val text-danger">0</strong>
+                </div>
+              </div>
+
+              <div class="detail-section">
+                <h3>Site Activity &amp; Security Posture Graph</h3>
+                <canvas id="insp-site-canvas" class="chart-canvas chart-canvas-sm"></canvas>
+              </div>
+
+              <div class="detail-section">
+                <h3>Security Posture &amp; Header Findings</h3>
+                <ul id="insp-scan-findings" class="breakdown-list"></ul>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Ongoing &amp; Future Threat Protection</h2>
+                <span class="muted-small">Test attacks or connect live site</span>
+              </div>
+              <div id="site-sim-box" class="detail-section hidden" data-demo-only="true" style="margin-top:0;margin-bottom:14px;">
+                <h3>Test Threat Detection on This Website (Demo Mode)</h3>
+                <div class="inline-form">
+                  <select id="site-sim-scenario" style="flex:1;"></select>
+                  <button id="site-sim-btn" class="btn btn-danger" type="button">Simulate Attack</button>
+                </div>
+              </div>
+
+              <div class="detail-section">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <h3 style="margin:0;">1-Line Live Website Script Tag</h3>
+                  <div class="btn-group">
+                    <button id="copy-agent-btn" class="btn btn-sm btn-secondary" type="button">Copy Script</button>
+                    <button id="site-webhook-ping-btn" class="btn btn-sm btn-primary" type="button">Test Live Webhook</button>
+                  </div>
+                </div>
+                <pre id="insp-agent-code" class="code-box" style="margin-top:6px;"></pre>
+              </div>
+
+              <div class="detail-section">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <h3 style="margin:0;">Backend Webhook Endpoint (POST JSON)</h3>
+                  <button id="copy-webhook-btn" class="btn btn-sm btn-secondary" type="button">Copy JSON</button>
+                </div>
+                <pre id="insp-webhook-code" class="code-box" style="margin-top:6px;"></pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header">
+                <h2>Detected Threats &amp; Scan Alerts</h2>
+                <span class="muted-small">Newest first</span>
+              </div>
+              <div class="table-wrap table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Source</th>
+                      <th>Level</th>
+                      <th>Threat / Finding</th>
+                    </tr>
+                  </thead>
+                  <tbody id="insp-threats-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Live Website Login Events &amp; Blocked IPs</h2>
+              </div>
+              <div class="table-wrap table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Username</th>
+                      <th>IP</th>
+                      <th>Outcome</th>
+                    </tr>
+                  </thead>
+                  <tbody id="insp-events-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: SIMULATION ==================== -->
+      <section id="tab-simulation" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Attack Simulator</h2>
+            <span class="muted-small">Uses reserved documentation IPs (192.0.2.x, 198.51.100.x, 203.0.113.x)</span>
+          </div>
+
+          <div class="sim-controls">
+            <div class="field">
+              <label for="sim-scenario">Scenario</label>
+              <select id="sim-scenario"></select>
+            </div>
+            <div class="field">
+              <label for="sim-delay">Delay between attempts: <strong id="sim-delay-val">350 ms</strong></label>
+              <input id="sim-delay" type="range" min="100" max="1500" step="50" value="350">
+            </div>
+            <div class="btn-group">
+              <button id="sim-start-btn" class="btn btn-primary" type="button">Start Attack</button>
+              <button id="sim-stop-btn" class="btn btn-danger" type="button" disabled>Stop</button>
+              <button id="sim-instant-btn" class="btn btn-secondary" type="button">Run Instantly</button>
+            </div>
+          </div>
+
+          <div class="progress-row">
+            <span id="sim-status" class="muted-small">Choose a scenario and click Start Attack.</span>
+            <div class="progress-track">
+              <div id="sim-progress-fill" class="progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="table-wrap table-scroll-tall">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Username</th>
+                  <th>Source IP</th>
+                  <th>Outcome</th>
+                  <th>Risk</th>
+                  <th>Detection / Automatic Action</th>
+                </tr>
+              </thead>
+              <tbody id="sim-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: ALERTS ==================== -->
+      <section id="tab-alerts" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Alerts by Severity</h2>
+              <span class="muted-small">CRITICAL / HIGH / MEDIUM / LOW</span>
+            </div>
+            <canvas id="alerts-severity-canvas" class="chart-canvas chart-canvas-sm"></canvas>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2>Threat Rule Triggers</h2>
+              <span class="muted-small">Detection breakdown</span>
+            </div>
+            <canvas id="alerts-type-canvas" class="chart-canvas chart-canvas-sm"></canvas>
+          </div>
+        </div>
+
+        <div class="alerts-layout">
+          <div class="card">
+            <div class="card-header">
+              <h2>Threat Alerts (Newest First)</h2>
+              <div class="btn-group">
+                <div class="filter-pills" id="alert-filters">
+                  <button class="filter-btn active" data-level="ALL" type="button">All</button>
+                  <button class="filter-btn" data-level="CRITICAL" type="button">Critical</button>
+                  <button class="filter-btn" data-level="HIGH" type="button">High</button>
+                  <button class="filter-btn" data-level="MEDIUM" type="button">Medium</button>
+                  <button class="filter-btn" data-level="LOW" type="button">Low</button>
+                </div>
+                <button id="alerts-export-csv-btn" class="btn btn-sm btn-secondary" type="button">Export CSV</button>
+              </div>
+            </div>
+            <div class="table-wrap table-scroll-tall">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Level</th>
+                    <th>Threat</th>
+                    <th>Subject</th>
+                    <th>Risk</th>
+                    <th>Automatic Action</th>
+                  </tr>
+                </thead>
+                <tbody id="alerts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Explanation &amp; Evidence</h2>
+              <span class="muted-small">Explainable rule output</span>
+            </div>
+            <div id="alert-detail" class="detail-box empty-state">
+              Select any threat alert to inspect why it fired, the sliding-window evidence, and the automatic defense taken.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB: THREAT INVESTIGATION CENTER ==================== -->
+      <section id="tab-investigate" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Threat Investigation Center (SOC)</h2>
+            <div class="btn-group">
+              <button id="inv-export-events-btn" class="btn btn-sm btn-secondary" type="button">Export Events CSV</button>
+              <button id="inv-export-alerts-btn" class="btn btn-sm btn-secondary" type="button">Export Alerts CSV</button>
+            </div>
+          </div>
+          <form id="inv-search-form" class="inline-form">
+            <input id="inv-query" type="text" placeholder="Search IP, username, website, threat type, or explanation..." style="flex:2;min-width:220px;">
+            <select id="inv-source">
+              <option value="ALL">All Sources</option>
+            </select>
+            <select id="inv-level">
+              <option value="ALL">All Severities</option>
+              <option value="CRITICAL">CRITICAL</option>
+              <option value="HIGH">HIGH</option>
+              <option value="MEDIUM">MEDIUM</option>
+              <option value="LOW">LOW</option>
+            </select>
+            <select id="inv-outcome">
+              <option value="ALL">All Outcomes</option>
+              <option value="WRONG_PASSWORD">WRONG_PASSWORD</option>
+              <option value="UNKNOWN_USER">UNKNOWN_USER</option>
+              <option value="ACCOUNT_LOCKED">ACCOUNT_LOCKED</option>
+              <option value="IP_BLOCKED">IP_BLOCKED</option>
+              <option value="SUCCESS">SUCCESS</option>
+            </select>
+            <button class="btn btn-primary" type="submit">Search</button>
+            <button id="inv-clear-btn" class="btn btn-ghost" type="button">Clear</button>
+          </form>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Matched Outcomes Graph</h2>
+              <span class="muted-small">Live search breakdown</span>
+            </div>
+            <canvas id="inv-outcomes-canvas" class="chart-canvas chart-canvas-sm"></canvas>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2>Top Suspect IPs Graph</h2>
+              <span class="muted-small">Attempts vs Failures</span>
+            </div>
+            <canvas id="inv-top-ips-canvas" class="chart-canvas chart-canvas-sm"></canvas>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Top Suspect IPs</h2>
+              <span class="muted-small">Click Investigate to build dossier</span>
+            </div>
+            <div class="table-wrap table-scroll">
+              <table>
+                <thead>
+                  <tr><th>IP Address</th><th>Attempts</th><th>Failures</th><th>Sites</th><th>Action</th></tr>
+                </thead>
+                <tbody id="inv-top-ips-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Top Targeted Accounts</h2>
+              <span class="muted-small">Click Investigate to build dossier</span>
+            </div>
+            <div class="table-wrap table-scroll">
+              <table>
+                <thead>
+                  <tr><th>Username</th><th>Attempts</th><th>Failures</th><th>IPs</th><th>Action</th></tr>
+                </thead>
+                <tbody id="inv-top-users-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="inv-dossier-card" class="card hidden">
+          <div class="card-header">
+            <h2 id="inv-dossier-title">Actor Dossier</h2>
+            <div id="inv-dossier-actions" class="btn-group"></div>
+          </div>
+          <div id="inv-dossier-meta" class="muted-small" style="margin-bottom:12px;"></div>
+          <div class="kpi-grid" style="margin-bottom:12px;">
+            <div class="kpi-item"><span class="kpi-label">Attempts</span><strong id="dos-attempts" class="kpi-val">0</strong></div>
+            <div class="kpi-item"><span class="kpi-label">Failures</span><strong id="dos-failures" class="kpi-val text-warn">0</strong></div>
+            <div class="kpi-item"><span class="kpi-label">Rejected</span><strong id="dos-rejected" class="kpi-val text-danger">0</strong></div>
+          </div>
+          <div class="two-col">
+            <div>
+              <h3 style="margin:0 0 6px;font-size:12px;text-transform:uppercase;color:var(--accent);">Correlated Alerts</h3>
+              <div class="table-wrap table-scroll">
+                <table>
+                  <thead><tr><th>Time</th><th>Source</th><th>Level</th><th>Threat &amp; Action</th></tr></thead>
+                  <tbody id="dos-alerts-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <h3 style="margin:0 0 6px;font-size:12px;text-transform:uppercase;color:var(--accent);">Recent Activity</h3>
+              <div class="table-wrap table-scroll">
+                <table>
+                  <thead><tr><th>Time</th><th>Source</th><th>Actor</th><th>Outcome</th></tr></thead>
+                  <tbody id="dos-events-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Matching Threat Alerts</h2>
+              <span class="muted-small" id="inv-alerts-count">0 matched</span>
+            </div>
+            <div class="table-wrap table-scroll-tall">
+              <table>
+                <thead><tr><th>Time</th><th>Source</th><th>Level</th><th>Subject</th><th>Summary</th></tr></thead>
+                <tbody id="inv-alerts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Matching Login Events</h2>
+              <span class="muted-small" id="inv-events-count">0 matched</span>
+            </div>
+            <div class="table-wrap table-scroll-tall">
+              <table>
+                <thead><tr><th>Time</th><th>Source</th><th>Username</th><th>IP</th><th>Outcome</th></tr></thead>
+                <tbody id="inv-events-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: REPLAY ==================== -->
+      <section id="tab-replay" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Attack Replay Timeline</h2>
+            <span id="replay-info" class="muted-small">No events yet.</span>
+          </div>
+
+          <div class="replay-controls">
+            <div class="btn-group">
+              <button id="replay-start-btn" class="btn btn-primary" type="button">Replay from Start</button>
+              <button id="replay-pause-btn" class="btn btn-secondary" type="button">Pause</button>
+              <button id="replay-all-btn" class="btn btn-ghost" type="button">Show All</button>
+            </div>
+            <div class="field-inline">
+              <label for="replay-speed">Speed</label>
+              <select id="replay-speed">
+                <option value="0.5">0.5x</option>
+                <option value="1" selected>1x</option>
+                <option value="2">2x</option>
+                <option value="4">4x</option>
+              </select>
+            </div>
+            <div class="scrubber-wrap">
+              <input id="replay-slider" type="range" min="0" max="0" value="0">
+            </div>
+          </div>
+
+          <div class="table-wrap table-scroll-tall">
+            <table>
+              <thead>
+                <tr>
+                  <th>T+</th>
+                  <th>Time</th>
+                  <th>Type</th>
+                  <th>Event / Alert / Action</th>
+                </tr>
+              </thead>
+              <tbody id="replay-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 5: MANUAL LOGIN ==================== -->
+      <section id="tab-login" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Manual Login Test</h2>
+              <span class="muted-small">Test real &amp; wrong credentials</span>
+            </div>
+            <form id="login-form" class="stack-form">
+              <div class="field">
+                <label for="login-user">Username</label>
+                <input id="login-user" type="text" placeholder="e.g. admin" required autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="login-pass">Password</label>
+                <input id="login-pass" type="password" placeholder="Enter password" required>
+              </div>
+              <div class="field">
+                <label for="login-ip">Source IPv4 Address</label>
+                <div class="ip-input-row">
+                  <input id="login-ip" type="text" value="192.168.1.10" required>
+                  <select id="login-ip-preset" aria-label="Preset IP">
+                    <option value="">Presets...</option>
+                    <option value="192.168.1.10">192.168.1.10 (Office)</option>
+                    <option value="10.0.0.25">10.0.0.25 (VPN)</option>
+                    <option value="203.0.113.45">203.0.113.45 (Attacker 1)</option>
+                    <option value="198.51.100.23">198.51.100.23 (Attacker 2)</option>
+                  </select>
+                </div>
+              </div>
+              <button class="btn btn-primary" type="submit">Attempt Login</button>
+            </form>
+
+            <div class="demo-creds">
+              <h3>Demo Accounts</h3>
+              <p class="muted-small">Click "Fill" to test valid login, or enter a wrong password 5 times to trigger brute-force lock.</p>
+              <table>
+                <thead>
+                  <tr><th>Username</th><th>Password</th><th>Quick Fill</th></tr>
+                </thead>
+                <tbody id="demo-users-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Security Engine Decision</h2>
+              <span class="muted-small">Real-time response</span>
+            </div>
+            <div id="login-result-box" class="detail-box empty-state">
+              Submit a login attempt on the left to inspect the engine's outcome, risk calculation, and triggered alerts.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 6: ADMIN & RULES ==================== -->
+      <section id="tab-admin" class="tab-panel">
+        <div id="analyst-readonly-banner" class="rbac-banner hidden">
+          Signed in as <strong>ANALYST</strong> — Admin controls (IP blocklist, account unlock, auto-response, Twilio config, reset) require the <strong>ADMIN</strong> role.
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Admin IP Blocklist</h2>
+              <span class="muted-small">Blocked IPs are rejected before password check</span>
+            </div>
+            <form id="block-ip-form" class="inline-form">
+              <input id="block-ip-input" type="text" placeholder="IPv4 (e.g. 203.0.113.99)" required>
+              <input id="block-reason-input" type="text" placeholder="Reason (optional)">
+              <button class="btn btn-danger" type="submit">Block IP</button>
+            </form>
+            <div id="admin-feedback" class="feedback-line"></div>
+            <div class="table-wrap table-scroll">
+              <table>
+                <thead>
+                  <tr><th>Blocked IP</th><th>Reason</th><th>Action</th></tr>
+                </thead>
+                <tbody id="blocklist-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="stack-col">
+            <div class="card">
+              <div class="card-header">
+                <h2>Manual Account Unlock</h2>
+              </div>
+              <div class="inline-form">
+                <select id="unlock-user-select"></select>
+                <button id="unlock-user-btn" class="btn btn-secondary" type="button">Unlock Account</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Automatic Response</h2>
+              </div>
+              <div class="toggle-list">
+                <label class="toggle-row">
+                  <input id="cfg-autolock" type="checkbox" checked>
+                  <span>Auto-lock accounts under brute-force / distributed attack</span>
+                </label>
+                <label class="toggle-row">
+                  <input id="cfg-autoblock" type="checkbox" checked>
+                  <span>Auto-block attacking IP addresses</span>
+                </label>
+                <label class="toggle-row">
+                  <input id="cfg-demomode" type="checkbox">
+                  <span>Optional Demo Mode (show presentation attack simulators)</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Detection Rules (SecurityConfig)</h2>
+              </div>
+              <div id="rules-grid" class="rules-grid"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Maintenance</h2>
+              </div>
+              <p class="muted-small">Clear all login events, alerts, timeline history, account locks, and IP blocklist entries.</p>
+              <button id="admin-reset-btn" class="btn btn-danger" type="button">Reset Everything</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Twilio Alert Center</h2>
+              <span id="twilio-status-badge" class="badge badge-info">SANDBOX PREVIEW</span>
+            </div>
+            <p class="muted-small" style="margin-top:0;">
+              Alerts dispatch automatically on detected threats (works out of the box in Sandbox Preview mode; connect Twilio keys once for real phone delivery).
+            </p>
+            <form id="twilio-form" class="stack-form">
+              <div class="two-col-tight" style="align-items:center;">
+                <div class="field">
+                  <label for="twilio-min-level">Minimum Alert Level</label>
+                  <select id="twilio-min-level">
+                    <option value="LOW">LOW (all alerts)</option>
+                    <option value="MEDIUM">MEDIUM+</option>
+                    <option value="HIGH" selected>HIGH+</option>
+                    <option value="CRITICAL">CRITICAL only</option>
+                  </select>
+                </div>
+                <label class="toggle-row" style="margin-top:16px;">
+                  <input id="twilio-enabled" type="checkbox" checked>
+                  <span>Auto-dispatch alerts on threat</span>
+                </label>
+              </div>
+
+              <div class="btn-group">
+                <button class="btn btn-primary" type="submit">Save Alert Settings</button>
+                <button id="twilio-test-btn" class="btn btn-secondary" type="button">Send Test Alert</button>
+              </div>
+
+              <details id="twilio-keys-drawer" class="twilio-drawer">
+                <summary>Connect Live Twilio Keys (Optional — saved locally once)</summary>
+                <div class="stack-form" style="margin-top:10px;">
+                  <div class="two-col-tight">
+                    <div class="field">
+                      <label for="twilio-sid">Account SID</label>
+                      <input id="twilio-sid" type="text" placeholder="ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off">
+                    </div>
+                    <div class="field">
+                      <label for="twilio-token">Auth Token</label>
+                      <input id="twilio-token" type="password" placeholder="Auth token (kept secret)" autocomplete="off">
+                    </div>
+                  </div>
+                  <div class="two-col-tight">
+                    <div class="field">
+                      <label for="twilio-from">From Number (SMS or whatsapp:+...)</label>
+                      <input id="twilio-from" type="text" placeholder="+14155550100 or whatsapp:+14155238886">
+                    </div>
+                    <div class="field">
+                      <label for="twilio-to">Default Admin To Number</label>
+                      <input id="twilio-to" type="text" placeholder="+919876543210 or whatsapp:+919876543210">
+                    </div>
+                  </div>
+                </div>
+              </details>
+            </form>
+            <div id="twilio-feedback" class="feedback-line"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Live SMS / WhatsApp Dispatch Feed</h2>
+              <span class="muted-small" id="twilio-channel-label">Channel: SMS</span>
+            </div>
+            <div id="twilio-feed-list" class="twilio-feed-list"></div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Outbound Threat Webhook (Slack / Discord / Custom)</h2>
+              <span id="webhook-status-badge" class="badge badge-muted">OFF</span>
+            </div>
+            <p class="muted-small" style="margin-top:0;">
+              Fires a real-time JSON HTTP POST to your external webhook URL whenever a threat alert meets the threshold.
+            </p>
+            <form id="webhook-form" class="stack-form">
+              <div class="field">
+                <label for="webhook-url">Webhook URL</label>
+                <input id="webhook-url" type="text" placeholder="https://hooks.slack.com/services/... or https://discord.com/api/webhooks/...">
+              </div>
+              <div class="two-col-tight" style="align-items:center;">
+                <div class="field">
+                  <label for="webhook-min-level">Minimum Alert Level</label>
+                  <select id="webhook-min-level">
+                    <option value="LOW">LOW</option>
+                    <option value="MEDIUM" selected>MEDIUM+</option>
+                    <option value="HIGH">HIGH+</option>
+                    <option value="CRITICAL">CRITICAL</option>
+                  </select>
+                </div>
+                <label class="toggle-row" style="margin-top:16px;">
+                  <input id="webhook-enabled" type="checkbox">
+                  <span>Enable outbound webhook</span>
+                </label>
+              </div>
+              <div class="btn-group">
+                <button class="btn btn-primary" type="submit">Save Webhook</button>
+                <button id="webhook-test-btn" class="btn btn-secondary" type="button">Send Test Webhook</button>
+              </div>
+            </form>
+            <div id="webhook-feedback" class="feedback-line"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Outbound Webhook Deliveries</h2>
+              <span class="muted-small">Real-time HTTP POST log</span>
+            </div>
+            <div class="table-wrap table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Level</th>
+                    <th>Subject</th>
+                    <th>Status</th>
+                    <th>HTTP / Detail</th>
+                  </tr>
+                </thead>
+                <tbody id="webhook-history-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
