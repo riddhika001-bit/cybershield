@@ -1200,7 +1200,14 @@ public class WebMain {
     private void handleStatic(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "GET")) return;
         String rawPath = ex.getRequestURI().getPath();
-        String rel = "/".equals(rawPath) ? "index.html" : rawPath.substring(1);
+        String rel;
+        if ("/".equals(rawPath)) {
+            rel = Files.isRegularFile(webRoot.resolve("landing.html")) ? "landing.html" : "index.html";
+        } else if ("/dashboard".equals(rawPath)) {
+            rel = "index.html";
+        } else {
+            rel = rawPath.substring(1);
+        }
         if (rel.contains("..")) {
             sendText(ex, 403, "text/plain; charset=utf-8", "Forbidden");
             return;

@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CYBERSHIELD // Autonomous DSA Threat Detection &amp; SOC</title>
+  <link rel="stylesheet" href="/landing.css">
+</head>
+<body>
+  <!-- Fullscreen Matrix Falling Green Code Canvas -->
+  <canvas id="matrix-canvas" aria-hidden="true"></canvas>
+  <div class="crt-scanlines" aria-hidden="true"></div>
+  <div class="vignette-glow" aria-hidden="true"></div>
+
+  <!-- Floating HUD Scroll Telemetry Gauge (Increases/Decreases with Scroll Up/Down) -->
+  <aside class="hud-rail" aria-label="Live Scroll Telemetry">
+    <div class="hud-rail-label">SCROLL_SYNC</div>
+    <div class="hud-meter-track">
+      <div id="hud-meter-fill" class="hud-meter-fill"></div>
+    </div>
+    <div id="hud-pct" class="hud-rail-val">0%</div>
+    <div class="hud-rail-sub">LOAD</div>
+  </aside>
+
+  <!-- Top Navigation Bar -->
+  <header class="cyber-nav">
+    <a href="/" class="cyber-logo">
+      <span class="pulse-dot"></span>
+      <span>CYBER<span class="neon">SHIELD</span></span>
+      <span class="ver-badge">v2.1 // JAVA-DSA</span>
+    </a>
+    <nav class="cyber-links">
+      <a href="#telemetry-lab">LIVE GRAPH</a>
+      <a href="#dsa-core">O(1) ENGINE</a>
+      <a href="#security-stack">HARDENING</a>
+      <a id="nav-console-btn" href="/index.html" class="btn-cyber-sm">LAUNCH SOC &rarr;</a>
+    </nav>
+  </header>
+
+  <main>
+    <!-- HERO SECTION -->
+    <section class="hero-stage" id="top">
+      <div class="hero-grid">
+        <div class="hero-left">
+          <div class="kicker">
+            <span class="blink">&gt;_</span> DETERMINISTIC THREAT DETECTION ENGINE // ZERO EXTERNAL DEPS
+          </div>
+          <h1 class="glitch-title" data-text="REAL-TIME CYBER DEFENSE IN O(1) TIME">
+            <span class="scramble" data-final="REAL-TIME CYBER">REAL-TIME CYBER</span><br>
+            <span class="neon scramble" data-final="DEFENSE IN O(1) TIME">DEFENSE IN O(1) TIME</span>
+          </h1>
+          <p class="hero-desc" data-scroll-parallax="0.14">
+            Autonomous authentication protection, SSRF-shielded website monitoring, and live SOC threat investigation powered by
+            <code>HashMap</code> indexing and <code>ArrayDeque</code> 60-second sliding windows.
+          </p>
+          <div class="hero-cta-row">
+            <a id="hero-launch-btn" href="/index.html" class="btn-cyber-primary">
+              <span>INITIALIZE SOC CONSOLE</span>
+              <span class="arrow">&rarr;</span>
+            </a>
+            <a href="#telemetry-lab" class="btn-cyber-ghost">SCROLL TO TRIGGER TELEMETRY &darr;</a>
+          </div>
+
+          <div class="hero-micro-stats">
+            <div class="micro-chip">
+              <span class="lbl">COMPLEXITY</span>
+              <strong class="neon">O(1) AMORTIZED</strong>
+            </div>
+            <div class="micro-chip">
+              <span class="lbl">KEY STRETCHING</span>
+              <strong class="neon">PBKDF2 210K</strong>
+            </div>
+            <div class="micro-chip">
+              <span class="lbl">INGEST CAP</span>
+              <strong class="neon">120 REQ/MIN</strong>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Animated Hacker Terminal -->
+        <div class="terminal-window" data-scroll-tilt>
+          <div class="terminal-bar">
+            <div class="dots"><span></span><span></span><span></span></div>
+            <span class="term-title">root@cybershield-soc:~/engine --watch</span>
+            <span class="term-status">SSE::ACTIVE</span>
+          </div>
+          <div id="live-terminal" class="terminal-body" aria-live="polite"></div>
+          <div class="terminal-footer">
+            <span>WINDOW: <strong>60,000ms</strong></span>
+            <span>HASHMAP: <strong>byUser + byIp</strong></span>
+            <span>ALERTS: <strong>5 RULES</strong></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Horizontal Scroll-Driven Kinetic Text Strip (Moves Left/Right on Scroll Down/Up) -->
+      <div class="kinetic-banner-wrap">
+        <div class="kinetic-track" data-scroll-x="-0.45">
+          <span>BRUTE_FORCE_LOCKOUT</span> &bull;
+          <span>CREDENTIAL_STUFFING_BLOCK</span> &bull;
+          <span>SSRF_DNS_SHIELD</span> &bull;
+          <span>PBKDF2_HMAC_SHA256</span> &bull;
+          <span>TWILIO_WHATSAPP_OPS</span> &bull;
+          <span>INVESTIGATION_DOSSIERS</span> &bull;
+          <span>BRUTE_FORCE_LOCKOUT</span> &bull;
+          <span>CREDENTIAL_STUFFING_BLOCK</span>
+        </div>
+        <div class="kinetic-track kinetic-reverse" data-scroll-x="0.38">
+          <span>SLIDING_WINDOW_ARRAYDEQUE</span> &bull;
+          <span>O(1)_LOOKUP_HASHMAP</span> &bull;
+          <span>RFC4180_CSV_EXPORT</span> &bull;
+          <span>SSE_REALTIME_TELEMETRY</span> &bull;
+          <span>RATE_LIMIT_120_RPM</span> &bull;
+          <span>SLIDING_WINDOW_ARRAYDEQUE</span> &bull;
+          <span>O(1)_LOOKUP_HASHMAP</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCROLL-SCRUBBED GRAPHICAL TELEMETRY LAB (Sticky Visualizer: Increases on Scroll Down, Decreases on Scroll Up) -->
+    <section id="telemetry-lab" class="scroll-lab-section">
+      <div class="sticky-lab-viewport">
+        <div class="lab-header">
+          <div>
+            <span class="section-tag">[ INTERACTIVE SCROLL TELEMETRY ]</span>
+            <h2 class="scramble" data-final="SCROLL DOWN &amp; UP TO DRIVE LIVE GRAPH">SCROLL DOWN &amp; UP TO DRIVE LIVE GRAPH</h2>
+          </div>
+          <div class="scroll-direction-badge" id="scroll-dir-pill">SCROLL STATE: IDLE</div>
+        </div>
+
+        <div class="lab-grid">
+          <!-- Left: Real-Time Canvas Signal Graph + Equalizer Bars that Grow/Shrink on Scroll -->
+          <div class="graph-panel">
+            <div class="panel-top">
+              <span>PACKET WAVEFORM &amp; THREAT AMPLITUDE GRAPH</span>
+              <span id="graph-phase-label" class="phase-tag">PHASE 01 :: BASELINE</span>
+            </div>
+            <canvas id="scroll-graph-canvas" width="760" height="300"></canvas>
+
+            <div class="eq-strip-label">
+              <span>SLIDING WINDOW BUCKET SPECTRUM (SCROLL-REACTIVE)</span>
+              <span id="eq-load-text">0 / 100 INTENSITY</span>
+            </div>
+            <div id="scroll-eq-bars" class="eq-bars" aria-hidden="true"></div>
+          </div>
+
+          <!-- Right: Live Gauges that Increase / Decrease directly with Scroll -->
+          <div class="gauges-panel">
+            <div class="radial-cards">
+              <div class="radial-box">
+                <svg viewBox="0 0 120 120" class="radial-svg">
+                  <circle cx="60" cy="60" r="48" class="ring-bg"></circle>
+                  <circle id="ring-threat" cx="60" cy="60" r="48" class="ring-fg ring-warn"></circle>
+                </svg>
+                <div class="radial-center">
+                  <strong id="val-threat">0</strong>
+                  <span>RISK SCORE</span>
+                </div>
+              </div>
+
+              <div class="radial-box">
+                <svg viewBox="0 0 120 120" class="radial-svg">
+                  <circle cx="60" cy="60" r="48" class="ring-bg"></circle>
+                  <circle id="ring-health" cx="60" cy="60" r="48" class="ring-fg ring-green"></circle>
+                </svg>
+                <div class="radial-center">
+                  <strong id="val-health">100</strong>
+                  <span>HEALTH</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="metric-bars">
+              <div class="mbar-row">
+                <div class="mbar-head"><span>ATTACK BURST RATE (REQ/SEC)</span><strong id="mval-burst">0</strong></div>
+                <div class="mbar-track"><div id="mfill-burst" class="mbar-fill"></div></div>
+              </div>
+              <div class="mbar-row">
+                <div class="mbar-head"><span>60s ARRAYDEQUE FILL</span><strong id="mval-window">0%</strong></div>
+                <div class="mbar-track"><div id="mfill-window" class="mbar-fill"></div></div>
+              </div>
+              <div class="mbar-row">
+                <div class="mbar-head"><span>AUTO-BLOCKED ENTITIES</span><strong id="mval-blocked">0 IPs</strong></div>
+                <div class="mbar-track"><div id="mfill-blocked" class="mbar-fill fill-red"></div></div>
+              </div>
+              <div class="mbar-row">
+                <div class="mbar-head"><span>MITIGATION EFFICIENCY</span><strong id="mval-defense">100%</strong></div>
+                <div class="mbar-track"><div id="mfill-defense" class="mbar-fill"></div></div>
+              </div>
+            </div>
+
+            <p id="phase-narration" class="phase-narration">
+              Scroll down slowly to inject simulated traffic into the telemetry graph — scroll back up anytime to watch vectors decay in reverse.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Invisible Scroll Milestones that drive scrub progress cleanly -->
+      <div class="scroll-milestones" aria-hidden="true">
+        <div class="milestone" data-step="0"></div>
+        <div class="milestone" data-step="1"></div>
+        <div class="milestone" data-step="2"></div>
+        <div class="milestone" data-step="3"></div>
+      </div>
+    </section>
+
+    <!-- SCROLL STAGE 2: DSA CORE KINETIC CARDS -->
+    <section id="dsa-core" class="cyber-section">
+      <div class="section-head" data-scroll-x-local="left">
+        <span class="section-tag">[ CORE ALGORITHMS // ZERO BLIND SPOTS ]</span>
+        <h2 class="scramble" data-final="WHY HASHMAP + SLIDING WINDOW WINS">WHY HASHMAP + SLIDING WINDOW WINS</h2>
+      </div>
+
+      <div class="cards-grid">
+        <article class="hud-card" data-reveal>
+          <div class="card-index">01 // TIME WINDOW</div>
+          <h3>O(1) ArrayDeque Eviction</h3>
+          <p>
+            Every failed login timestamp enters at the tail of an <code>ArrayDeque</code>. Before any rule check, stale events older than
+            <code>60,000ms</code> pop from the head — one enqueue and one eviction per event guarantees constant amortized speed.
+          </p>
+          <div class="card-foot">SlidingWindow.java</div>
+        </article>
+
+        <article class="hud-card" data-reveal>
+          <div class="card-index">02 // DUAL INDEXING</div>
+          <h3>byUser &amp; byIp HashMaps</h3>
+          <p>
+            Maintains parallel <code>HashMap&lt;username, SlidingWindow&gt;</code> and <code>HashMap&lt;ip, SlidingWindow&gt;</code> indexes to
+            spot both single-account brute-force and multi-account password spraying simultaneously.
+          </p>
+          <div class="card-foot">LoginTracker.java</div>
+        </article>
+
+        <article class="hud-card" data-reveal>
+          <div class="card-index">03 // EXPLAINABLE SOC</div>
+          <h3>Deterministic Risk Scoring</h3>
+          <p>
+            Turns active counts into a transparent <code>0–100</code> score with attached raw evidence snapshots, <code>30s</code> auto-locks,
+            IP blocklisting, and full dossier pivoting inside Investigation Center.
+          </p>
+          <div class="card-foot">RiskCalculator.java</div>
+        </article>
+      </div>
+    </section>
+
+    <!-- SCROLL STAGE 3: SECURITY HARDENING & LIVE OPS -->
+    <section id="security-stack" class="cyber-section">
+      <div class="section-head" data-scroll-x-local="right">
+        <span class="section-tag">[ REAL-WORLD HARDENING // PRODUCTION READY ]</span>
+        <h2 class="scramble" data-final="BUILT FOR REAL WEBSITES, NOT JUST DEMOS">BUILT FOR REAL WEBSITES, NOT JUST DEMOS</h2>
+      </div>
+
+      <div class="stack-split">
+        <div class="stack-list">
+          <div class="stack-item" data-reveal>
+            <span class="tag-pill">CRYPTO</span>
+            <div>
+              <h4>PBKDF2WithHmacSHA256 (210,000 Iterations)</h4>
+              <p>16-byte random salts, constant-time <code>MessageDigest.isEqual</code>, and automatic upgrade of legacy records on sign-in.</p>
+            </div>
+          </div>
+          <div class="stack-item" data-reveal>
+            <span class="tag-pill">NETWORK</span>
+            <div>
+              <h4>SSRF Firewall on Scans &amp; Outbound Webhooks</h4>
+              <p>Blocks loopback, RFC1918 private networks, link-local metadata, non-HTTP schemes, and unsafe HTTP redirects.</p>
+            </div>
+          </div>
+          <div class="stack-item" data-reveal>
+            <span class="tag-pill">INGEST</span>
+            <div>
+              <h4>Rate-Limited Site Telemetry (120 req/min)</h4>
+              <p>Reuses <code>SlidingWindow</code> on <code>POST /api/sites/ingest</code> with a 16 KB JSON cap and per-site isolated engines.</p>
+            </div>
+          </div>
+          <div class="stack-item" data-reveal>
+            <span class="tag-pill">SOC OPS</span>
+            <div>
+              <h4>Threat Investigation Center &amp; CSV Export</h4>
+              <p>Pivot across global auth and live websites by IP or username, inspect actor dossiers, block attackers, or download RFC 4180 CSVs.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="code-preview-panel" data-scroll-parallax="-0.08">
+          <div class="terminal-bar">
+            <div class="dots"><span></span><span></span><span></span></div>
+            <span class="term-title">POST /api/sites/ingest // LIVE WEBHOOK</span>
+          </div>
+          <pre class="cyber-pre"><code>{
+  "siteId": "site-1",
+  "ingestKey": "live_site_secret_token",
+  "username": "customer@domain.com",
+  "ip": "198.51.100.40",
+  "success": false
+}
+
+// Response (HTTP 200 OK | 429 @ &gt;120 req/min):
+// -&gt; SlidingWindow updated in O(1)
+// -&gt; ThreatDetector checked 5 rules
+// -&gt; SSE + Twilio WhatsApp notified</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- FINAL CONSOLE LAUNCH CTA -->
+    <section class="final-cta-stage">
+      <div class="cta-box" data-reveal>
+        <span class="section-tag">[ READY FOR DEPLOYMENT ]</span>
+        <h2 class="scramble" data-final="ENTER THE CYBERSHIELD COMMAND CENTER">ENTER THE CYBERSHIELD COMMAND CENTER</h2>
+        <p>Monitor websites in real time, investigate attack chains, and manage automated defense rules.</p>
+        <div class="hero-cta-row center">
+          <a id="footer-launch-btn" href="/index.html" class="btn-cyber-primary">OPEN LIVE SOC DASHBOARD &rarr;</a>
+          <a href="#top" class="btn-cyber-ghost">RETURN TO TOP &uarr;</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="cyber-footer">
+    <span>CYBERSHIELD SOC // PURE JAVA 21 + DSA SLIDING WINDOW ENGINE</span>
+    <span><a href="/index.html">SIGN IN TO CONSOLE</a></span>
+  </footer>
+
+  <script src="/landing.js"></script>
+</body>
+</html>
