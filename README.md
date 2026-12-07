@@ -90,6 +90,7 @@ The localhost dashboard is protected by **session-based authentication** (`HttpO
 |---|---|---|
 | `admin` | `admin123` | `ADMIN` |
 | `riddhika` | `riddhika123` | `ADMIN` |
+| `user` | `user123` | `USER` |
 | `vivek` | `vivek123` | `USER` |
 | `guest` | `guest123` | `USER` |
 | `john` | `john123` | `USER` |

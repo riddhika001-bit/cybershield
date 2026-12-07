@@ -18,6 +18,7 @@ public class DashboardAuthService {
     public enum Role { ADMIN, USER }
 
     public record DashboardUser(String username, Role role) {}
+    public record AccountSummary(String username, Role role, int failedAttempts, boolean locked, long remainingMs) {}
     public record Session(String token, String username, Role role, long expiresAt) {}
     public record LoginOutcome(boolean ok, String message, Session session) {}
     public record RegisterOutcome(boolean ok, String message, DashboardUser user) {}
@@ -89,12 +90,15 @@ public class DashboardAuthService {
             if (customAdmin != null && !customAdmin.isBlank() && customPass != null && !customPass.isBlank()) {
                 seed(customAdmin.trim().toLowerCase(), Role.ADMIN, customPass);
             }
-            // In Real Mode, always bootstrap primary admin accounts; extra demo users are added only if Demo Mode is enabled.
+            // In Real Mode, bootstrap primary admin accounts and the default common user account; extra demo users seed in Demo Mode.
             seed("admin", Role.ADMIN, AuthService.DEMO_USERS.get("admin"));
             seed("riddhika", Role.ADMIN, AuthService.DEMO_USERS.get("riddhika"));
+            seed("user", Role.USER, "user123");
             if (Boolean.parseBoolean(System.getenv("CYBERSHIELD_DEMO_MODE"))) {
                 seedDemoUsers();
             }
+            saveToDisk();
+        } else if (seedIfMissing("user", Role.USER, "user123")) {
             saveToDisk();
         }
     }
@@ -222,6 +226,26 @@ public class DashboardAuthService {
             list.add(new DashboardUser(r.username, r.role));
         }
         return list;
+    }
+
+    public synchronized List<AccountSummary> accountSummaries(long now) {
+        List<AccountSummary> list = new ArrayList<>();
+        for (AccountRecord r : accounts.values()) {
+            boolean locked = now < r.lockedUntil;
+            long rem = locked ? (r.lockedUntil - now) : 0L;
+            list.add(new AccountSummary(r.username, r.role, r.failedAttempts, locked, rem));
+        }
+        return list;
+    }
+
+    public synchronized boolean unlockAccount(String rawUsername) {
+        String username = rawUsername == null ? "" : rawUsername.trim().toLowerCase();
+        AccountRecord rec = accounts.get(username);
+        if (rec == null) return false;
+        boolean wasLocked = rec.lockedUntil > 0 || rec.failedAttempts > 0;
+        rec.lockedUntil = 0;
+        rec.failedAttempts = 0;
+        return wasLocked;
     }
 
     private void purgeExpiredSessions(long now) {

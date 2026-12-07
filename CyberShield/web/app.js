@@ -559,8 +559,8 @@
     $("stat-rejected").textContent = s.stats.rejected;
     $("stat-locked").textContent = s.stats.lockedNow;
     $("stat-blocked").textContent = s.stats.blockedIps;
-    $("stat-alerts").textContent = s.stats.alerts;
-    $("alerts-count-badge").textContent = s.stats.alerts;
+    $("stat-alerts").textContent = s.stats.alerts + (s.siteAlerts || []).length;
+    $("alerts-count-badge").textContent = s.stats.alerts + (s.siteAlerts || []).length;
     $("window-summary-pill").textContent = `Window: ${s.config.windowSec}s`;
 
     // Accounts table
@@ -637,6 +637,7 @@
 
     renderAdminDashboardCharts(s);
     renderAdminSitesOverview(s.sites || []);
+    renderAdminUserInterlink(s);
     renderAlerts(s.alerts);
     renderAdmin(s);
     syncReplayFromState(s.timeline);
@@ -681,6 +682,76 @@
         <td><button class="btn btn-sm btn-secondary" type="button" data-admin-inspect-site="${esc(site.siteId)}">Inspect</button></td>
       </tr>`;
     }).join("");
+  }
+
+  function renderAdminUserInterlink(s) {
+    const regUsers = s.registeredUsers || [];
+    if ($("admin-reg-users-summary")) {
+      const userCount = regUsers.filter(u => u.role === "USER").length;
+      $("admin-reg-users-summary").textContent = `${userCount} user${userCount === 1 ? "" : "s"} • ${regUsers.length} total accounts`;
+    }
+    const uBody = $("admin-reg-users-tbody");
+    if (uBody) {
+      uBody.innerHTML = regUsers.length
+        ? regUsers.map(u => {
+            const roleBadge = u.role === "ADMIN" ? "badge-critical" : "badge-info";
+            const statusHtml = u.locked
+              ? `<span class="badge badge-danger">LOCKED (${Math.ceil(u.remainingMs / 1000)}s)</span>`
+              : `<span class="badge badge-ok">ACTIVE</span>`;
+            const actBtn = u.locked
+              ? `<button class="btn btn-sm btn-secondary" type="button" data-unlock="${esc(u.username)}">Unlock</button>`
+              : `<span class="muted-small">—</span>`;
+            return `<tr>
+              <td class="mono"><strong>${esc(u.username)}</strong></td>
+              <td><span class="badge ${roleBadge}">${esc(u.role)}</span></td>
+              <td>${statusHtml}</td>
+              <td class="mono">${u.siteCount}</td>
+              <td class="mono" style="color:${scoreColor(u.avgHealth)}"><strong>${u.avgHealth}/100</strong></td>
+              <td><span class="badge ${u.siteAlerts > 0 ? "badge-danger" : "badge-muted"}">${u.siteAlerts}</span></td>
+              <td>${actBtn}</td>
+            </tr>`;
+          }).join("")
+        : `<tr><td colspan="7" class="muted-small">No registered accounts yet.</td></tr>`;
+    }
+
+    const actBody = $("admin-user-activity-tbody");
+    const activities = s.userActivity || [];
+    if (actBody) {
+      actBody.innerHTML = activities.length
+        ? activities.slice(0, 40).map(a => {
+            const cls = a.action.includes("THREAT") || a.action.includes("FAIL") || a.action.includes("DENIED")
+              ? "badge-danger"
+              : a.action.includes("REGISTER") || a.action.includes("ADDED") || a.action.includes("LOGIN")
+                ? "badge-ok"
+                : "badge-info";
+            return `<tr>
+              <td class="mono">${esc(a.time)}</td>
+              <td class="mono">${esc(a.username)}</td>
+              <td><span class="badge ${cls}">${esc(a.action)}</span></td>
+              <td class="muted-small"><strong>${esc(a.target)}</strong> ${a.detail ? "&bull; " + esc(a.detail) : ""}</td>
+            </tr>`;
+          }).join("")
+        : `<tr><td colspan="4" class="muted-small">Waiting for live user actions (login, register, add/scan website, webhook ingest)...</td></tr>`;
+    }
+
+    const saList = s.siteAlerts || [];
+    if ($("admin-site-alerts-summary")) {
+      $("admin-site-alerts-summary").textContent = `${saList.length} website alert${saList.length === 1 ? "" : "s"}`;
+    }
+    const saBody = $("admin-site-alerts-tbody");
+    if (saBody) {
+      saBody.innerHTML = saList.length
+        ? saList.slice(0, 40).map(al => `<tr>
+            <td class="mono">${esc(al.time)}</td>
+            <td class="mono">${esc(al.ownerUsername)}</td>
+            <td><strong>${esc(al.siteName)}</strong></td>
+            <td><span class="badge ${levelBadgeClass(al.level)}">${esc(al.level)}</span></td>
+            <td>${esc(al.typeLabel)} (${al.riskScore})</td>
+            <td class="muted-small"><span class="mono">${esc(al.subject)}</span> &rarr; ${esc(al.action)}</td>
+            <td><button class="btn btn-sm btn-secondary" type="button" data-admin-inspect-site="${esc(al.siteId)}">Inspect</button></td>
+          </tr>`).join("")
+        : `<tr><td colspan="7" class="muted-small">No login threats detected across any user website yet.</td></tr>`;
+    }
   }
 
   function renderWebsites(sites) {
@@ -1826,6 +1897,7 @@ Content-Type: application/json
   ];
 
   function startAuthMatrix() {
+    if (PORTAL_MODE === "USER") return;
     const canvas = $("auth-matrix-canvas");
     if (!canvas || authMatrixRaf !== null) return;
     const ctx = canvas.getContext("2d");
@@ -2045,12 +2117,10 @@ Content-Type: application/json
       $("auth-error").classList.add("hidden");
       const username = $("auth-username").value.trim();
       const password = $("auth-password").value;
-      const adminKey = $("auth-admin-key") ? $("auth-admin-key").value.trim() : "";
       const endpoint = (PORTAL_MODE !== "ADMIN" && authMode === "register") ? "/api/auth/register" : "/api/auth/login";
       try {
-        const res = await apiPost(endpoint, { username, password, portal: PORTAL_MODE, adminKey });
+        const res = await apiPost(endpoint, { username, password, portal: PORTAL_MODE });
         $("auth-password").value = "";
-        if ($("auth-admin-key")) $("auth-admin-key").value = "";
         showToast(res.message || "Signed in.");
         await enterDashboard(res.user);
       } catch (err) {

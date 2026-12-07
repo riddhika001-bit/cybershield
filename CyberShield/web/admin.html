@@ -17,7 +17,7 @@
       <div class="auth-term-bar">
         <div class="auth-term-dots"><span></span><span></span><span></span></div>
         <span class="auth-term-title">root@cybershield:~/admin-soc --restricted</span>
-        <span class="auth-term-badge" style="color:#ff6b84;">ADMIN KEY REQUIRED</span>
+        <span class="auth-term-badge" style="color:#ff6b84;">ADMIN ONLY</span>
       </div>
 
       <div class="auth-card-inner">
@@ -30,12 +30,12 @@
           </div>
           <div>
             <h1>Cyber<span class="auth-neon">Shield</span> <span class="tag auth-tag" style="color:#fda4af;border-color:rgba(255,59,92,0.5);background:rgba(255,59,92,0.14);">ADMIN AUTH</span></h1>
-            <p class="subtitle auth-subtitle"><span class="auth-blink">&gt;_</span> Sign in with administrator credentials &amp; security key</p>
+            <p class="subtitle auth-subtitle"><span class="auth-blink">&gt;_</span> Sign in with administrator username &amp; password</p>
           </div>
         </div>
 
         <div id="auth-live-strip" class="auth-live-strip">
-          [RESTRICTED] ADMIN role + Admin Security Key enforced server-side
+          [RESTRICTED] ADMIN role enforced server-side &bull; PBKDF2 210k active
         </div>
 
         <form id="auth-form" class="stack-form">
@@ -46,10 +46,6 @@
           <div class="field">
             <label for="auth-password">ADMIN PASSWORD</label>
             <input id="auth-password" type="password" placeholder="Enter administrator password" required autocomplete="current-password">
-          </div>
-          <div class="field">
-            <label for="auth-admin-key">ADMIN SECURITY KEY <span class="muted-small">(see server console / data/admin.key)</span></label>
-            <input id="auth-admin-key" type="password" placeholder="CS-ADM-..." required autocomplete="off">
           </div>
           <div id="auth-error" class="auth-error hidden"></div>
           <button id="auth-submit-btn" class="btn btn-primary auth-cyber-btn" type="submit">UNLOCK ADMIN SOC &rarr;</button>
@@ -313,6 +309,74 @@
                 </tr>
               </thead>
               <tbody id="admin-sites-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="mid-grid">
+          <div class="card">
+            <div class="card-header">
+              <h2>Registered Users &amp; Site Ownership</h2>
+              <span class="muted-small" id="admin-reg-users-summary">Live accounts synced</span>
+            </div>
+            <div class="table-wrap table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Username</th>
+                    <th>Role</th>
+                    <th>Status</th>
+                    <th>Websites</th>
+                    <th>Avg Health</th>
+                    <th>Site Alerts</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-reg-users-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Live User Activity Stream (SSE)</h2>
+              <span class="muted-small">Interlinked real-time user actions</span>
+            </div>
+            <div class="table-wrap table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>User</th>
+                    <th>Event</th>
+                    <th>Target &amp; Detail</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-user-activity-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Live Threats &amp; Alerts Across User Websites</h2>
+            <span class="muted-small" id="admin-site-alerts-summary">0 site alerts</span>
+          </div>
+          <div class="table-wrap table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Owner</th>
+                  <th>Website</th>
+                  <th>Level</th>
+                  <th>Threat</th>
+                  <th>Subject &amp; Action</th>
+                  <th>Inspect</th>
+                </tr>
+              </thead>
+              <tbody id="admin-site-alerts-tbody"></tbody>
             </table>
           </div>
         </div>

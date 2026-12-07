@@ -32,12 +32,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.security.MessageDigest;
-import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -67,7 +67,9 @@ public class WebMain {
     private final WebhookNotifier webhook;
     private final WebsiteMonitorService siteMonitor;
     private final Path webRoot;
-    private final String adminSecurityKey;
+
+    private record UserActivityEntry(long timestamp, String time, String username, String action, String target, String detail) {}
+    private final Deque<UserActivityEntry> userActivities = new ArrayDeque<>();
 
     private static final class SseClient {
         final OutputStream os;
@@ -99,7 +101,6 @@ public class WebMain {
 
     public WebMain(Path webRoot, Path dataDir) {
         this.webRoot = webRoot;
-        this.adminSecurityKey = loadOrCreateAdminKey(dataDir);
         this.auth = new AuthService(dataDir);
         this.dashboardAuth = new DashboardAuthService(dataDir);
         this.webhook = new WebhookNotifier(dataDir);
@@ -112,6 +113,8 @@ public class WebMain {
         this.siteMonitor.addGlobalAlertListener((alert, phone) -> {
             twilio.notifyAsync(alert, phone);
             webhook.notifyAsync(alert, alert.getSubject());
+            recordUserAction("site-engine", "SITE_THREAT", alert.getSubject(),
+                    "[" + alert.getLevel().name() + "] " + alert.getType().getLabel() + " - " + alert.getAction());
         });
         this.siteMonitor.addChangeListener(this::triggerSseBroadcast);
         this.webhook.addChangeListener(this::triggerSseBroadcast);
@@ -177,7 +180,6 @@ public class WebMain {
         System.out.println("  Landing Page: " + url + "/");
         System.out.println("  User Portal:  " + url + "/index.html");
         System.out.println("  Admin Portal: " + url + "/admin.html");
-        System.out.println("  Admin Security Key: " + adminSecurityKey);
         System.out.println("  Web root: " + webRoot.toAbsolutePath());
         System.out.println("  Press Ctrl+C to stop.");
         System.out.println("====================================================");
@@ -225,38 +227,30 @@ public class WebMain {
         String password = JsonUtil.str(body, "password");
         String portal = JsonUtil.str(body, "portal").trim().toUpperCase();
         if (portal.isEmpty()) portal = "USER";
-        String suppliedAdminKey = JsonUtil.str(body, "adminKey").trim();
 
         DashboardAuthService.LoginOutcome out = dashboardAuth.login(username, password, now);
         if (!out.ok()) {
             auth.recordExternalAttempt(username, clientIp, false, now);
+            recordUserAction(username.isBlank() ? "unknown" : username, "LOGIN_FAIL", portal + " Portal", out.message() + " (IP " + clientIp + ")");
             sendJson(ex, 401, errorJson(out.message()));
             return;
         }
 
         DashboardAuthService.Session s = out.session();
-        if (s.role() == DashboardAuthService.Role.ADMIN) {
-            if (!"ADMIN".equals(portal)) {
-                dashboardAuth.logout(s.token());
-                sendJson(ex, 403, errorJson("Administrator accounts must sign in at the Admin SOC Portal (/admin.html)."));
-                return;
-            }
-            boolean keyOk = MessageDigest.isEqual(
-                    adminSecurityKey.getBytes(StandardCharsets.UTF_8),
-                    suppliedAdminKey.getBytes(StandardCharsets.UTF_8));
-            if (!keyOk) {
-                dashboardAuth.logout(s.token());
-                auth.recordExternalAttempt(username, clientIp, false, now);
-                sendJson(ex, 403, errorJson("Invalid Admin Security Key. Check server console or data/admin.key."));
-                return;
-            }
-        } else if ("ADMIN".equals(portal)) {
+        if (s.role() == DashboardAuthService.Role.ADMIN && !"ADMIN".equals(portal)) {
             dashboardAuth.logout(s.token());
+            sendJson(ex, 403, errorJson("Administrator accounts must sign in at the Admin SOC Portal (/admin.html)."));
+            return;
+        }
+        if (s.role() != DashboardAuthService.Role.ADMIN && "ADMIN".equals(portal)) {
+            dashboardAuth.logout(s.token());
+            recordUserAction(s.username(), "PORTAL_DENIED", "Admin Portal", "Standard USER blocked from Admin SOC (IP " + clientIp + ")");
             sendJson(ex, 403, errorJson("Access denied: Standard USER accounts cannot access the Admin SOC Portal. Use the User Portal (/index.html)."));
             return;
         }
 
         auth.recordExternalAttempt(username, clientIp, true, now);
+        recordUserAction(s.username(), s.role().name() + "_LOGIN", portal + " Portal", "Signed in from " + clientIp);
         setSessionCookie(ex, s.token(), 12 * 60 * 60);
         sendJson(ex, 200, "{\"ok\":true,\"message\":" + JsonUtil.escape(out.message()) + ","
                 + "\"user\":{\"username\":" + JsonUtil.escape(s.username()) + ",\"role\":" + JsonUtil.escape(s.role().name()) + "},"
@@ -274,6 +268,9 @@ public class WebMain {
         String newPassword = JsonUtil.str(body, "newPassword");
         DashboardAuthService.PasswordChangeOutcome out =
                 dashboardAuth.changePassword(session.username(), currentPassword, newPassword);
+        if (out.ok()) {
+            recordUserAction(session.username(), "PASSWORD_CHANGED", session.role().name(), "Updated account password");
+        }
         sendJson(ex, out.ok() ? 200 : 400,
                 "{\"ok\":" + out.ok() + ",\"message\":" + JsonUtil.escape(out.message()) + "}");
     }
@@ -283,6 +280,8 @@ public class WebMain {
         Map<String, Object> body = readJsonBody(ex);
         if (body == null) return;
 
+        String clientIp = extractClientIp(ex);
+        long now = System.currentTimeMillis();
         String username = JsonUtil.str(body, "username");
         String password = JsonUtil.str(body, "password");
         DashboardAuthService.RegisterOutcome reg = dashboardAuth.register(username, password);
@@ -290,17 +289,24 @@ public class WebMain {
             sendJson(ex, 400, errorJson(reg.message()));
             return;
         }
-        DashboardAuthService.LoginOutcome login = dashboardAuth.login(reg.user().username(), password, System.currentTimeMillis());
+        DashboardAuthService.LoginOutcome login = dashboardAuth.login(reg.user().username(), password, now);
         if (login.ok()) {
             setSessionCookie(ex, login.session().token(), 12 * 60 * 60);
         }
+        auth.recordExternalAttempt(reg.user().username(), clientIp, true, now);
+        recordUserAction(reg.user().username(), "USER_REGISTER", "User Portal", "New USER account registered from " + clientIp);
         sendJson(ex, 201, "{\"ok\":true,\"message\":" + JsonUtil.escape(reg.message()) + ","
                 + "\"user\":{\"username\":" + JsonUtil.escape(reg.user().username()) + ",\"role\":" + JsonUtil.escape(reg.user().role().name()) + "}}");
     }
 
     private void handleAuthLogout(HttpExchange ex) throws IOException {
         if (!requireMethod(ex, "POST")) return;
-        dashboardAuth.logout(extractSessionToken(ex));
+        String token = extractSessionToken(ex);
+        DashboardAuthService.Session prev = dashboardAuth.authenticate(token, System.currentTimeMillis());
+        dashboardAuth.logout(token);
+        if (prev != null) {
+            recordUserAction(prev.username(), "LOGOUT", prev.role().name(), "Session ended");
+        }
         setSessionCookie(ex, "", 0);
         sendJson(ex, 200, "{\"ok\":true,\"message\":\"Signed out.\"}");
     }
@@ -494,7 +500,12 @@ public class WebMain {
         if (body == null) return;
 
         String username = JsonUtil.str(body, "username").trim().toLowerCase();
-        boolean unlocked = auth.unlockAccount(username);
+        boolean unlockedAuth = auth.unlockAccount(username);
+        boolean unlockedDash = dashboardAuth.unlockAccount(username);
+        boolean unlocked = unlockedAuth || unlockedDash;
+        if (unlocked) {
+            recordUserAction("admin", "ACCOUNT_UNLOCKED", username, "Cleared lock via Admin SOC");
+        }
         String msg = unlocked ? "Unlocked '" + username + "'." : "'" + username + "' is not currently locked.";
         sendJson(ex, 200, "{\"ok\":" + unlocked + ",\"message\":" + JsonUtil.escape(msg) + "}");
     }
@@ -674,6 +685,7 @@ public class WebMain {
         try {
             MonitoredSite site = siteMonitor.addSite(session.username(), name, url, alertPhone);
             siteMonitor.scanSite(site.siteId, session.username(), session.role() == DashboardAuthService.Role.ADMIN);
+            recordUserAction(session.username(), "SITE_ADDED", site.name, "Added " + site.url + " (Scan " + site.scanScore + "/100)");
             sendJson(ex, 201, "{\"ok\":true,\"message\":\"Website added and initial security scan completed.\",\"site\":"
                     + siteJson(site, System.currentTimeMillis()) + "}");
         } catch (IllegalArgumentException e) {
@@ -693,6 +705,8 @@ public class WebMain {
         try {
             siteMonitor.scanSite(siteId, session.username(), isAdmin);
             MonitoredSite site = siteMonitor.getSite(siteId, session.username(), isAdmin);
+            recordUserAction(session.username(), "SITE_SCANNED", site.name,
+                    site.reachability + " • Scan " + site.scanScore + "/100 (" + site.scanFindings.size() + " findings)");
             sendJson(ex, 200, "{\"ok\":true,\"message\":\"Security scan completed.\",\"site\":"
                     + siteJson(site, System.currentTimeMillis()) + "}");
         } catch (SecurityException e) {
@@ -714,6 +728,7 @@ public class WebMain {
         boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
         try {
             boolean state = siteMonitor.setMonitoring(siteId, session.username(), isAdmin, enabled == null || enabled);
+            recordUserAction(session.username(), "SITE_MONITORING", siteId, state ? "Enabled 60s monitoring" : "Paused monitoring");
             sendJson(ex, 200, "{\"ok\":true,\"enabled\":" + state + ",\"message\":\"Continuous monitoring "
                     + (state ? "enabled" : "paused") + ".\"}");
         } catch (SecurityException e) {
@@ -734,6 +749,7 @@ public class WebMain {
         boolean isAdmin = session.role() == DashboardAuthService.Role.ADMIN;
         try {
             siteMonitor.deleteSite(siteId, session.username(), isAdmin);
+            recordUserAction(session.username(), "SITE_DELETED", siteId, "Removed website from monitoring");
             sendJson(ex, 200, "{\"ok\":true,\"message\":\"Website removed.\"}");
         } catch (SecurityException e) {
             sendJson(ex, 403, errorJson(e.getMessage()));
@@ -797,6 +813,8 @@ public class WebMain {
             LoginResult res = siteMonitor.ingestExternalAttempt(
                     site.siteId, site.ingestKey, username, null,
                     success != null && success, ip, System.currentTimeMillis());
+            recordUserAction(session.username(), "SITE_WEBHOOK_TEST", site.name,
+                    "Actor '" + username + "' from " + ip + " -> " + res.getEvent().getOutcome());
             sendJson(ex, 200, loginResultJson(res));
         } catch (SecurityException e) {
             sendJson(ex, 403, errorJson(e.getMessage()));
@@ -850,6 +868,9 @@ public class WebMain {
         try {
             LoginResult res = siteMonitor.ingestExternalAttempt(
                     siteId, ingestKey, username, password, success, ip, now);
+            MonitoredSite site = siteMonitor.getSite(siteId, "", true);
+            recordUserAction(site.ownerUsername, "SITE_INGEST", site.name,
+                    "Login '" + username + "' from " + ip + " -> " + res.getEvent().getOutcome());
             sendJson(ex, 200, loginResultJson(res));
         } catch (SecurityException e) {
             sendJson(ex, 403, errorJson(e.getMessage()));
@@ -1479,6 +1500,76 @@ public class WebMain {
             }
             sb.append(']');
 
+            if (isAdmin) {
+                List<DashboardAuthService.AccountSummary> regUsers = dashboardAuth.accountSummaries(now);
+                sb.append(",\"registeredUsers\":[");
+                for (int i = 0; i < regUsers.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    DashboardAuthService.AccountSummary u = regUsers.get(i);
+                    List<MonitoredSite> uSites = siteMonitor.sitesForUser(u.username());
+                    int uAlerts = 0;
+                    int uHealthSum = 0;
+                    for (MonitoredSite ms : uSites) {
+                        synchronized (ms) {
+                            uAlerts += ms.siteAuth.getAlerts().size();
+                            uHealthSum += ms.effectiveHealthScore(now);
+                        }
+                    }
+                    int uAvgHealth = uSites.isEmpty() ? 100 : Math.round((float) uHealthSum / uSites.size());
+                    sb.append('{')
+                      .append("\"username\":").append(JsonUtil.escape(u.username())).append(',')
+                      .append("\"role\":").append(JsonUtil.escape(u.role().name())).append(',')
+                      .append("\"failedAttempts\":").append(u.failedAttempts()).append(',')
+                      .append("\"locked\":").append(u.locked()).append(',')
+                      .append("\"remainingMs\":").append(u.remainingMs()).append(',')
+                      .append("\"siteCount\":").append(uSites.size()).append(',')
+                      .append("\"avgHealth\":").append(uAvgHealth).append(',')
+                      .append("\"siteAlerts\":").append(uAlerts)
+                      .append('}');
+                }
+                sb.append("],\"userActivity\":[");
+                List<UserActivityEntry> actSnap;
+                synchronized (userActivities) {
+                    actSnap = new ArrayList<>(userActivities);
+                }
+                for (int i = 0; i < actSnap.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    UserActivityEntry ua = actSnap.get(i);
+                    sb.append('{')
+                      .append("\"timestamp\":").append(ua.timestamp()).append(',')
+                      .append("\"time\":").append(JsonUtil.escape(ua.time())).append(',')
+                      .append("\"username\":").append(JsonUtil.escape(ua.username())).append(',')
+                      .append("\"action\":").append(JsonUtil.escape(ua.action())).append(',')
+                      .append("\"target\":").append(JsonUtil.escape(ua.target())).append(',')
+                      .append("\"detail\":").append(JsonUtil.escape(ua.detail()))
+                      .append('}');
+                }
+                sb.append("],\"siteAlerts\":[");
+                List<String> siteAlertJsons = new ArrayList<>();
+                for (MonitoredSite ms : visibleSites) {
+                    synchronized (ms) {
+                        List<ThreatAlert> sAl = ms.siteAuth.getAlerts();
+                        for (int j = sAl.size() - 1; j >= 0; j--) {
+                            ThreatAlert ta = sAl.get(j);
+                            siteAlertJsons.add("{"
+                                    + "\"siteId\":" + JsonUtil.escape(ms.siteId) + ","
+                                    + "\"siteName\":" + JsonUtil.escape(ms.name) + ","
+                                    + "\"ownerUsername\":" + JsonUtil.escape(ms.ownerUsername) + ","
+                                    + "\"time\":" + JsonUtil.escape(TIME_FMT.format(Instant.ofEpochMilli(ta.getTimestamp()))) + ","
+                                    + "\"level\":" + JsonUtil.escape(ta.getLevel().name()) + ","
+                                    + "\"typeLabel\":" + JsonUtil.escape(ta.getType().getLabel()) + ","
+                                    + "\"subject\":" + JsonUtil.escape(ta.getSubject()) + ","
+                                    + "\"riskScore\":" + ta.getRiskScore() + ","
+                                    + "\"action\":" + JsonUtil.escape(ta.getAction()) + ","
+                                    + "\"explanation\":" + JsonUtil.escape(ta.getExplanation())
+                                    + "}");
+                        }
+                    }
+                }
+                sb.append(String.join(",", siteAlertJsons));
+                sb.append(']');
+            }
+
             sb.append('}');
             return sb.toString();
         }
@@ -1774,35 +1865,23 @@ public class WebMain {
         return false;
     }
 
-    private static String loadOrCreateAdminKey(Path dataDir) {
-        String envKey = System.getenv("CYBERSHIELD_ADMIN_KEY");
-        if (envKey != null && !envKey.isBlank()) {
-            return envKey.trim();
-        }
-        if (dataDir != null) {
-            Path keyFile = dataDir.resolve("admin.key");
-            try {
-                if (Files.isRegularFile(keyFile)) {
-                    String existing = Files.readString(keyFile, StandardCharsets.UTF_8).trim();
-                    if (!existing.isEmpty()) return existing;
-                }
-                Files.createDirectories(dataDir);
-                String generated = generateAdminKey();
-                Files.writeString(keyFile, generated + System.lineSeparator(), StandardCharsets.UTF_8);
-                return generated;
-            } catch (IOException ignored) {
-                // fall back to ephemeral key
+    private void recordUserAction(String username, String action, String target, String detail) {
+        long now = System.currentTimeMillis();
+        UserActivityEntry entry = new UserActivityEntry(
+                now,
+                TIME_FMT.format(Instant.ofEpochMilli(now)),
+                username == null || username.isBlank() ? "system" : username,
+                action,
+                target == null ? "" : target,
+                detail == null ? "" : detail
+        );
+        synchronized (userActivities) {
+            userActivities.addFirst(entry);
+            while (userActivities.size() > 80) {
+                userActivities.removeLast();
             }
         }
-        return generateAdminKey();
-    }
-
-    private static String generateAdminKey() {
-        byte[] raw = new byte[8];
-        new SecureRandom().nextBytes(raw);
-        StringBuilder sb = new StringBuilder("CS-ADM-");
-        for (byte b : raw) sb.append(String.format("%02X", b));
-        return sb.toString();
+        triggerSseBroadcast();
     }
 
     private static Path resolveWebRoot() {

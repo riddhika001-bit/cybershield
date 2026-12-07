@@ -213,6 +213,9 @@ public class SelfTest {
     static void dashboardAuthSessionAndRbac() {
         DashboardAuthService dash = new DashboardAuthService();
         check("demo USER accounts are not seeded in Real Mode", !dash.login("vivek", "vivek123", T0).ok());
+        DashboardAuthService.LoginOutcome userLogin = dash.login("user", "user123", T0);
+        check("common default user/user123 logs in with USER role",
+                userLogin.ok() && userLogin.session().role() == DashboardAuthService.Role.USER);
         dash.ensureDemoUsersSeeded();
         check("demo USER accounts seed when Demo Mode enables", dash.login("vivek", "vivek123", T0).ok());
 
