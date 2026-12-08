@@ -349,20 +349,25 @@
   }
   requestAnimationFrame(updateScrollDrivenAnimations);
 
-  // ---------- 5. Check Active CyberShield Session for CTA Label ----------
-  fetch("/api/auth/me", { cache: "no-store" })
-    .then(r => r.json())
-    .then(me => {
-      if (me && me.authenticated && me.user) {
-        const name = me.user.username;
-        const targetHref = me.user.role === "ADMIN" ? "/admin.html" : "/index.html";
-        $("nav-console-btn").textContent = `DASHBOARD (${name}) \u2192`;
-        $("nav-console-btn").href = targetHref;
-        $("hero-launch-btn").href = targetHref;
-        $("hero-launch-btn").firstElementChild.textContent = `OPEN DASHBOARD (${name.toUpperCase()})`;
-        $("footer-launch-btn").href = targetHref;
-        $("footer-launch-btn").textContent = `OPEN DASHBOARD (${name.toUpperCase()}) \u2192`;
-      }
-    })
-    .catch(() => { /* ignore offline preview */ });
+  // ---------- 5. Returning to Landing Page Always Requires Fresh Re-Login ----------
+  async function endActiveSession() {
+    try {
+      await fetch("/api/auth/logout", { method: "POST", cache: "no-store", keepalive: true });
+    } catch {
+      /* ignore offline preview */
+    }
+  }
+
+  endActiveSession();
+  window.addEventListener("pageshow", () => {
+    endActiveSession();
+  });
+
+  document.querySelectorAll('a[href="/index.html"]').forEach(link => {
+    link.addEventListener("click", async (e) => {
+      e.preventDefault();
+      await endActiveSession();
+      window.location.href = "/index.html";
+    });
+  });
 })();

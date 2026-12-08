@@ -2173,5 +2173,8 @@ Content-Type: application/json
   }
 
   window.addEventListener("resize", () => requestAnimationFrame(redrawVisibleCharts));
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) boot();
+  });
   boot();
 })();
