@@ -237,15 +237,10 @@ public class WebMain {
         }
 
         DashboardAuthService.Session s = out.session();
-        if (s.role() == DashboardAuthService.Role.ADMIN && !"ADMIN".equals(portal)) {
-            dashboardAuth.logout(s.token());
-            sendJson(ex, 403, errorJson("Administrator accounts must sign in at the Admin SOC Portal (/admin.html)."));
-            return;
-        }
         if (s.role() != DashboardAuthService.Role.ADMIN && "ADMIN".equals(portal)) {
             dashboardAuth.logout(s.token());
             recordUserAction(s.username(), "PORTAL_DENIED", "Admin Portal", "Standard USER blocked from Admin SOC (IP " + clientIp + ")");
-            sendJson(ex, 403, errorJson("Access denied: Standard USER accounts cannot access the Admin SOC Portal. Use the User Portal (/index.html)."));
+            sendJson(ex, 403, errorJson("Access denied: Standard USER accounts cannot access the Admin SOC Portal."));
             return;
         }
 

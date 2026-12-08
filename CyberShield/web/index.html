@@ -34,12 +34,12 @@
         </div>
 
         <div id="auth-live-strip" class="auth-live-strip">
-          [USER] Isolated website monitoring &bull; PBKDF2 210k active
+          [DSA] SlidingWindow(60s) armed &bull; PBKDF2 210k active
         </div>
 
         <div class="auth-mode-tabs">
-          <button id="auth-tab-login" class="auth-mode-btn active" type="button">USER SIGN IN</button>
-          <button id="auth-tab-register" class="auth-mode-btn" type="button">CREATE ACCOUNT</button>
+          <button id="auth-tab-login" class="auth-mode-btn active" type="button">LOGIN</button>
+          <button id="auth-tab-register" class="auth-mode-btn" type="button">SIGN UP</button>
         </div>
 
         <form id="auth-form" class="stack-form">
@@ -52,21 +52,11 @@
             <input id="auth-password" type="password" placeholder="Enter your password" required autocomplete="current-password">
           </div>
           <div id="auth-error" class="auth-error hidden"></div>
-          <button id="auth-submit-btn" class="btn btn-primary auth-cyber-btn" type="submit">OPEN USER DASHBOARD &rarr;</button>
+          <button id="auth-submit-btn" class="btn btn-primary auth-cyber-btn" type="submit">LOGIN &rarr;</button>
         </form>
 
-        <div class="auth-back-row" style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <a href="/" class="auth-back-link">&larr; MATRIX LANDING</a>
-          <a href="/admin.html" class="auth-back-link">ADMIN SOC PORTAL &rarr;</a>
-        </div>
-
-        <div id="auth-demo-box" class="auth-demo-box hidden">
-          <div class="muted-small" style="margin-bottom:6px;color:#6ea884;">DEMO MODE ACTIVE — QUICK USER SIGN-IN:</div>
-          <div class="btn-group">
-            <button class="btn btn-sm btn-secondary auth-demo-btn" type="button" data-demo-auth="user" data-demo-pass="user123">
-              Fill User (user)
-            </button>
-          </div>
+        <div class="auth-back-row">
+          <a href="/" class="auth-back-link">&larr; RETURN TO LANDING PAGE</a>
         </div>
       </div>
     </div>

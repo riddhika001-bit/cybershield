@@ -1961,11 +1961,7 @@ Content-Type: application/json
     if ($("auth-tab-login")) $("auth-tab-login").classList.toggle("active", mode === "login");
     if ($("auth-tab-register")) $("auth-tab-register").classList.toggle("active", mode === "register");
     if ($("auth-submit-btn")) {
-      if (PORTAL_MODE === "ADMIN") {
-        $("auth-submit-btn").textContent = "UNLOCK ADMIN SOC \u2192";
-      } else {
-        $("auth-submit-btn").textContent = mode === "login" ? "OPEN USER DASHBOARD \u2192" : "CREATE USER ACCOUNT \u2192";
-      }
+      $("auth-submit-btn").textContent = mode === "login" ? "LOGIN \u2192" : "SIGN UP \u2192";
     }
     if ($("auth-password")) $("auth-password").autocomplete = mode === "login" ? "current-password" : "new-password";
     if ($("auth-error")) $("auth-error").classList.add("hidden");
@@ -2059,6 +2055,10 @@ Content-Type: application/json
     webhookFormInitialized = false;
     invPivot = "";
     latestInvData = null;
+    if (PORTAL_MODE === "ADMIN") {
+      window.location.replace("/index.html");
+      return;
+    }
     document.body.classList.remove("dashboard-active");
     $("app-shell").classList.add("hidden");
     $("auth-screen").classList.remove("hidden");
@@ -2067,13 +2067,13 @@ Content-Type: application/json
   }
 
   async function enterDashboard(user) {
-    // Strict portal separation: never show Admin SOC to USER, and never dump ADMIN into User Dashboard
+    // Route each role exclusively to its dedicated dashboard page
     if (PORTAL_MODE === "ADMIN" && user.role !== "ADMIN") {
-      exitToLogin(`Access denied: '${user.username}' is a USER account. Use the User Portal (/index.html) or sign in with an ADMIN account.`);
+      window.location.replace("/index.html");
       return;
     }
     if (PORTAL_MODE === "USER" && user.role === "ADMIN") {
-      exitToLogin(`Administrator '${user.username}' must sign in at the Admin SOC Portal (/admin.html).`);
+      window.location.replace("/admin.html");
       return;
     }
 

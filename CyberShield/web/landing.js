@@ -350,31 +350,18 @@
   requestAnimationFrame(updateScrollDrivenAnimations);
 
   // ---------- 5. Check Active CyberShield Session for CTA Label ----------
-  const switchLink = $("nav-switch-link");
-  if (switchLink) {
-    switchLink.addEventListener("click", async (e) => {
-      e.preventDefault();
-      try { await fetch("/api/auth/logout", { method: "POST" }); } catch { /* ignore */ }
-      window.location.href = "/index.html";
-    });
-  }
-
   fetch("/api/auth/me", { cache: "no-store" })
     .then(r => r.json())
     .then(me => {
       if (me && me.authenticated && me.user) {
         const name = me.user.username;
-        const isAdm = me.user.role === "ADMIN";
-        const targetHref = isAdm ? "/admin.html" : "/index.html";
-        const roleLabel = isAdm ? "ADMIN SOC" : "USER DASHBOARD";
-        $("nav-console-btn").textContent = `${roleLabel} (${name}) \u2192`;
+        const targetHref = me.user.role === "ADMIN" ? "/admin.html" : "/index.html";
+        $("nav-console-btn").textContent = `DASHBOARD (${name}) \u2192`;
         $("nav-console-btn").href = targetHref;
-        if ($("nav-admin-link")) $("nav-admin-link").style.display = isAdm ? "none" : "";
-        if (switchLink) switchLink.style.display = "";
         $("hero-launch-btn").href = targetHref;
-        $("hero-launch-btn").firstElementChild.textContent = `OPEN ${roleLabel} (${name.toUpperCase()})`;
+        $("hero-launch-btn").firstElementChild.textContent = `OPEN DASHBOARD (${name.toUpperCase()})`;
         $("footer-launch-btn").href = targetHref;
-        $("footer-launch-btn").textContent = `RESUME ${roleLabel} (${name.toUpperCase()}) \u2192`;
+        $("footer-launch-btn").textContent = `OPEN DASHBOARD (${name.toUpperCase()}) \u2192`;
       }
     })
     .catch(() => { /* ignore offline preview */ });
